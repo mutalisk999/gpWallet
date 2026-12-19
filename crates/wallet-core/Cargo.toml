@@ -1,0 +1,31 @@
+[package]
+name = "wallet-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+zeroize.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+futures.workspace = true
+
+bitcoin = { version = "0.32.7", features = ["serde", "rand-std"] }
+bip39 = "3.0.0"
+safe_mnemonic = { path = "../../vendor/safe-mnemonic" }
+alloy = { version = "2.9.0", features = ["provider-http", "signer-local", "sol-types", "rpc-types", "network"] }
+argon2 = "0.6.0"
+aes-gcm = "0.11.1"
+getrandom = "0.3"
+directories = "6.0.0"
+thiserror = "2"
+parking_lot = "0.12"
+
+[dev-dependencies]
+wiremock = "0.6"
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }

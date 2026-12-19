@@ -1,0 +1,15 @@
+[package]
+name = "safe_mnemonic"
+version = "0.1.0"
+edition = "2021"
+description = "A minimal BIP39 mnemonic generator in Rust."
+license = "MIT"
+repository = "https://github.com/mutalisk999/safe-mnemonic-rs"
+
+[dependencies]
+getrandom = { version = "0.3", features = ["std"] }
+sha2 = "0.10"
+zeroize = "1"
+
+[dev-dependencies]
+hex = "0.4"

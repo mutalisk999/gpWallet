@@ -1,0 +1,6 @@
+/target
+**/*.rs.bk
+*.log
+gpwallet-data/
+.idea/
+.vscode/

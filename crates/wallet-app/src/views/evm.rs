@@ -1,0 +1,521 @@
+//! EVM panel: chain switch, shared address card, asset list and custom token dialog.
+
+use gpui_kit::component::input::Input;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use wallet_core::evm::EvmChain;
+use wallet_core::service::evm::{AssetBalanceDto, AssetKind};
+use wallet_core::WalletError;
+
+use crate::app::{AddTokenState, WalletApp};
+use crate::theme;
+use crate::widgets;
+use crate::widgets::*;
+
+impl WalletApp {
+    pub(crate) fn open_add_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_token = Some(AddTokenState {
+            busy: false,
+            error: None,
+        });
+        self.clear_input(&self.token_address_input, window, cx);
+        self.clear_input(&self.token_symbol_input, window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn close_add_token(&mut self, cx: &mut Context<Self>) {
+        if let Some(state) = &self.add_token {
+            if state.busy {
+                return;
+            }
+        }
+        self.add_token = None;
+        cx.notify();
+    }
+
+    pub(crate) fn submit_add_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.add_token.as_ref() else {
+            return;
+        };
+        if state.busy {
+            return;
+        }
+        let address = self
+            .read_input(&self.token_address_input, cx)
+            .trim()
+            .to_string();
+        let symbol = self
+            .read_input(&self.token_symbol_input, cx)
+            .trim()
+            .to_string();
+        if address.is_empty() {
+            if let Some(s) = self.add_token.as_mut() {
+                s.error = Some("请输入代币合约地址".into());
+            }
+            cx.notify();
+            return;
+        }
+        let _ = window;
+        if let Some(s) = self.add_token.as_mut() {
+            s.busy = true;
+            s.error = None;
+        }
+        cx.notify();
+
+        let chain = self.evm_chain;
+        let symbol_override = if symbol.is_empty() {
+            None
+        } else {
+            Some(symbol)
+        };
+        let task = self
+            .service
+            .evm_add_custom_token(chain, address, symbol_override);
+        cx.spawn(async move |this, cx| {
+            let result = task
+                .await
+                .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(info) => {
+                    this.add_token = None;
+                    this.notify_toast(
+                        format!("已添加代币 {}（{}）", info.symbol, info.address),
+                        false,
+                        cx,
+                    );
+                    if this.evm_chain == chain {
+                        this.refresh_evm(cx);
+                    }
+                }
+                Err(e) => {
+                    if let Some(s) = this.add_token.as_mut() {
+                        s.busy = false;
+                        s.error = Some(e.to_string());
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn remove_custom_token(
+        &mut self,
+        chain: EvmChain,
+        address: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.service.evm_remove_custom_token(chain, &address) {
+            self.notify_toast("已移除自定义代币", false, cx);
+            if chain == self.evm_chain {
+                self.refresh_evm(cx);
+            }
+            if let Some(info) = &mut self.rpc_info {
+                if info.chain == chain {
+                    self.rpc_info = Some(self.service.evm_rpc_info(chain));
+                }
+            } else {
+                self.rpc_info = Some(self.service.evm_rpc_info(self.settings_chain));
+            }
+        }
+        cx.notify();
+    }
+
+    fn asset_row(
+        &self,
+        idx: usize,
+        asset: &AssetBalanceDto,
+        chain: EvmChain,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let kind_badge: AnyElement = match &asset.asset {
+            AssetKind::Native => badge("原生币", theme::BTC_SOFT, theme::BTC).into_any_element(),
+            AssetKind::Erc20 { .. } => {
+                if asset.builtin {
+                    badge("内置", theme::ACCENT_SOFT, 0xbcd4ff).into_any_element()
+                } else {
+                    badge("自定义", theme::WARN_SOFT, 0xf2cc60).into_any_element()
+                }
+            }
+        };
+        let contract_line = match &asset.asset {
+            AssetKind::Native => format!("{} 原生资产", chain.short_label()),
+            AssetKind::Erc20 { address } => format!("合约 {}", short_addr(address)),
+        };
+        let send_asset = asset.asset.clone();
+        let send_symbol = asset.symbol.clone();
+
+        let row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .p_4()
+            .bg(rgb(theme::SURFACE))
+            .border_1()
+            .border_color(rgb(theme::BORDER))
+            .rounded(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(px(38.))
+                            .h(px(38.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(rgb(theme::CARD_HOVER))
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .child(asset.symbol.chars().take(3).collect::<String>()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(theme::TEXT))
+                                            .child(asset.symbol.clone()),
+                                    )
+                                    .child(kind_badge),
+                            )
+                            .child(faint(contract_line))
+                            .when_some(asset.error.clone(), |d, err| {
+                                d.child(
+                                    faint(format!("读取失败：{err}")).text_color(rgb(theme::WARN)),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_end()
+                            .gap_1()
+                            .when(asset.error.is_some(), |d| {
+                                d.child(faint("读取失败").text_color(rgb(theme::WARN)))
+                            })
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::TEXT))
+                                    .child(format!("{} {}", asset.balance, asset.symbol)),
+                            ),
+                    )
+                    .child(
+                        small_button(
+                            SharedString::from(format!("evm-send-{idx}")),
+                            "发送",
+                            asset.error.is_none(),
+                        )
+                        .when(asset.error.is_none(), |d| {
+                            d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.open_evm_send(
+                                    window,
+                                    cx,
+                                    send_asset.clone(),
+                                    send_symbol.clone(),
+                                )
+                            }))
+                        }),
+                    ),
+            );
+
+        row.into_any_element()
+    }
+
+    pub(crate) fn render_evm(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let chain = self.evm_chain;
+
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(page_title("EVM 网络"))
+            .child(div().flex().flex_row().flex_wrap().gap_2().children(
+                EvmChain::ALL.into_iter().enumerate().map(|(i, c)| {
+                    chip(
+                        SharedString::from(format!("evm-chain-{i}")),
+                        c.short_label(),
+                        chain == c,
+                        if c.is_testnet() {
+                            theme::GREEN
+                        } else {
+                            theme::EVM
+                        },
+                    )
+                    .on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.set_evm_chain(c, cx)),
+                    )
+                }),
+            ));
+
+        let mut root = div().flex().flex_col().gap_4().child(header);
+
+        if chain.is_testnet() {
+            let mut links = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .child(faint("测试网水龙头："));
+            let faucets: Vec<String> = match &self.evm_assets {
+                Some(a) if a.chain == chain => a.faucets.clone(),
+                _ => self.service.evm_rpc_info(chain).faucets,
+            };
+            for (i, url) in faucets.iter().enumerate() {
+                let url = url.clone();
+                links = links.child(
+                    small_button(
+                        SharedString::from(format!("faucet-{i}")),
+                        format!("水龙头 {} ↗", i + 1),
+                        true,
+                    )
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        widgets::open_url(cx, &url);
+                    })),
+                );
+            }
+            root = root.child(
+                div()
+                    .w_full()
+                    .p_3()
+                    .rounded(px(8.))
+                    .bg(rgb(theme::WARN_SOFT))
+                    .border_1()
+                    .border_color(rgb(0x6b5520))
+                    .child(links),
+            );
+        }
+
+        // ---- Address card ----
+        let address = self
+            .evm_assets
+            .as_ref()
+            .filter(|a| a.chain == chain)
+            .map(|a| a.address.clone())
+            .or_else(|| {
+                // Address is derivable locally; show it even before balances load.
+                self.service.current_evm_address()
+            });
+
+        if let Some(addr) = address {
+            let addr_copy = addr.clone();
+            let explorer = chain.explorer_address_url(&addr);
+            let qr = qr_view(&addr, 132.);
+            root = root.child(
+                card()
+                    .flex()
+                    .flex_row()
+                    .gap_5()
+                    .items_center()
+                    .child(qr)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(section_title("EVM 收款地址"))
+                                    .child(badge(
+                                        format!("{} · {}", chain.short_label(), if chain.is_testnet() { "测试网" } else { "主网" }),
+                                        if chain.is_testnet() { theme::GREEN_SOFT } else { theme::EVM_SOFT },
+                                        if chain.is_testnet() { 0x7ee2a8 } else { 0xc5bcff },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .font_family(theme::MONO_FONT)
+                                    .text_color(rgb(theme::TEXT))
+                                    .child(addr.clone()),
+                            )
+                            .child(muted("同一助记词在所有支持的 EVM 链（ETH / BSC 主网与测试网）上共用此地址（m/44'/60'/0'/0/0）。"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap_2()
+                                    .child(
+                                        small_button("evm-copy-addr", "复制地址", true).on_click(
+                                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                                let text = addr_copy.clone();
+                                                this.copy(&text, "收款地址", cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        small_button("evm-open-addr", "在浏览器中查看 ↗", true)
+                                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                                widgets::open_url(cx, &explorer);
+                                            })),
+                                    ),
+                            ),
+                    ),
+            );
+        }
+
+        // ---- Assets card ----
+        let loading = self.evm_loading;
+        let mut assets_card = card().child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(section_title("资产"))
+                        .when(loading, |d| d.child(faint("刷新中…"))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .child(small_button("evm-refresh", "刷新余额", !loading).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.refresh_evm(cx)),
+                        ))
+                        .child(small_button("evm-add-token", "添加代币", true).on_click(
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_add_token(window, cx)
+                            }),
+                        )),
+                ),
+        );
+
+        if let Some(err) = &self.evm_err {
+            assets_card = assets_card.child(error_box(format!("加载失败：{err}")));
+        }
+
+        match self.evm_assets.as_ref().filter(|a| a.chain == chain) {
+            Some(dto) => {
+                let rows: Vec<AnyElement> = dto
+                    .assets
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| self.asset_row(i, a, chain, cx))
+                    .collect();
+                assets_card = assets_card
+                    .child(div().flex().flex_col().gap_2().children(rows))
+                    .child(faint(format!("当前 RPC：{}", dto.rpc_url)))
+                    .child(faint(
+                        "RPC 节点来自 chainlist.org 并已校验 chainId；可在「设置」中重新测速或填写自定义 RPC。",
+                    ));
+            }
+            None => {
+                if loading {
+                    assets_card = assets_card.child(muted("正在连接 RPC 节点并读取余额…"));
+                } else if self.evm_err.is_none() {
+                    assets_card = assets_card.child(muted("点击「刷新余额」加载资产。"));
+                }
+            }
+        }
+        let _ = window;
+        root.child(assets_card).into_any_element()
+    }
+
+    pub(crate) fn render_add_token_overlay(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(state) = self.add_token.as_ref() else {
+            return div().into_any_element();
+        };
+        let chain = self.evm_chain;
+        let busy = state.busy;
+
+        let card = card()
+            .w(px(540.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(page_title("添加自定义 ERC-20 代币"))
+                    .child(badge(chain.short_label(), theme::EVM_SOFT, 0xc5bcff)),
+            )
+            .child(muted(format!(
+                "代币将保存在本机并仅显示在 {} 网络中。",
+                chain.label()
+            )))
+            .child(field_label("合约地址"))
+            .child(Input::new(&self.token_address_input).w_full())
+            .child(field_label("代币符号（可选）"))
+            .child(Input::new(&self.token_symbol_input).w_full())
+            .child(faint(
+                "将自动调用合约的 symbol() 与 decimals()（decimals 需在 0–36 之间）。若 symbol() 非标准或调用失败，请在上方手动填写符号后重试。",
+            ))
+            .when_some(state.error.clone(), |d, e| d.child(error_box(e)))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        secondary_button("token-cancel", "取消", !busy).on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| this.close_add_token(cx),
+                        )),
+                    )
+                    .child(
+                        primary_button(
+                            "token-submit",
+                            if busy { "读取合约中…" } else { "读取并添加" },
+                            !busy,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.submit_add_token(window, cx)
+                        })),
+                    ),
+            );
+
+        div()
+            .id("add-token-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x000000aa))
+            .occlude()
+            .child(card)
+            .into_any_element()
+    }
+}

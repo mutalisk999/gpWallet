@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = ["crates/wallet-core", "crates/wallet-app", "vendor/safe-mnemonic"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+zeroize = { version = "1.9", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+reqwest = { version = "0.13", features = ["json"] }
+futures = "0.3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+# gpui-macros 0.3.0 uses `str::trim_prefix` (unstable on the stable toolchain)
+# in its debug-only inspector reflection derive; patched copy lives in vendor/.
+[patch.crates-io]
+gpui-macros = { path = "vendor/gpui-macros" }
+gpui-pre-macros = { path = "vendor/gpui-pre-macros" }
+gpui = { path = "vendor/gpui" }

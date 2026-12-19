@@ -1,0 +1,198 @@
+use std::collections::HashMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::btc::BtcNetwork;
+use crate::error::Result;
+use crate::evm::chainlist::ChainlistData;
+use crate::evm::{EvmChain, TokenInfo};
+use crate::storage;
+
+const SETTINGS_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChainlistCache {
+    pub fetched_at: u64,
+    pub data: ChainlistData,
+}
+
+/// User settings persisted in `settings.json`. No secret material.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Settings {
+    pub version: u32,
+    #[serde(default)]
+    pub selected_btc_network: Option<BtcNetwork>,
+    #[serde(default)]
+    pub selected_evm_chain: Option<EvmChain>,
+    /// RPC chosen per chain (either auto-selected fastest or user override).
+    #[serde(default)]
+    pub selected_rpc: HashMap<EvmChain, String>,
+    /// User-specified RPC overrides (take precedence over automatic selection).
+    #[serde(default)]
+    pub custom_rpc: HashMap<EvmChain, String>,
+    #[serde(default)]
+    pub custom_tokens: Vec<TokenInfo>,
+    #[serde(default)]
+    pub chainlist_cache: Option<ChainlistCache>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            version: SETTINGS_VERSION,
+            selected_btc_network: Some(BtcNetwork::Mainnet),
+            selected_evm_chain: Some(EvmChain::EthMainnet),
+            selected_rpc: HashMap::new(),
+            custom_rpc: HashMap::new(),
+            custom_tokens: Vec::new(),
+            chainlist_cache: None,
+        }
+    }
+}
+
+impl Settings {
+    /// Load settings; missing or corrupt files fall back to defaults.
+    pub fn load(path: &Path) -> Self {
+        match storage::read_json::<Settings>(path) {
+            Ok(Some(s)) if s.version == SETTINGS_VERSION => s,
+            _ => Self::default(),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        storage::write_json(path, self)
+    }
+
+    /// The RPC URL to use for a chain, if one has been chosen.
+    pub fn rpc_for(&self, chain: EvmChain) -> Option<String> {
+        self.custom_rpc
+            .get(&chain)
+            .or_else(|| self.selected_rpc.get(&chain))
+            .cloned()
+    }
+
+    /// Candidate RPC URLs for a chain: cached chainlist entries followed by fallbacks.
+    pub fn rpc_candidates(&self, chain: EvmChain) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if let Some(cache) = &self.chainlist_cache {
+            if let Some(urls) = cache.data.rpcs.get(&chain.chain_id()) {
+                for u in urls {
+                    if !out.contains(u) {
+                        out.push(u.clone());
+                    }
+                }
+            }
+        }
+        for u in chain.fallback_rpcs() {
+            if !out.contains(&u.to_string()) {
+                out.push(u.to_string());
+            }
+        }
+        out
+    }
+
+    pub fn faucets_for(&self, chain: EvmChain) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if let Some(cache) = &self.chainlist_cache {
+            if let Some(f) = cache.data.faucets.get(&chain.chain_id()) {
+                out.extend(f.iter().cloned());
+            }
+        }
+        if out.is_empty() {
+            out.extend(chain.faucet_urls().iter().map(|s| s.to_string()));
+        }
+        out
+    }
+
+    pub fn add_custom_token(&mut self, token: TokenInfo) -> bool {
+        let key = token.key();
+        if self.custom_tokens.iter().any(|t| t.key() == key) {
+            return false;
+        }
+        self.custom_tokens.push(token);
+        true
+    }
+
+    pub fn remove_custom_token(&mut self, chain: EvmChain, address: &str) -> bool {
+        let before = self.custom_tokens.len();
+        let lower = address.to_ascii_lowercase();
+        self.custom_tokens
+            .retain(|t| !(t.chain == chain && t.address.to_ascii_lowercase() == lower));
+        self.custom_tokens.len() != before
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_missing_or_corrupt_returns_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let s = Settings::load(&path);
+        assert_eq!(s.selected_btc_network, Some(BtcNetwork::Mainnet));
+        std::fs::write(&path, b"{ not json").unwrap();
+        let s = Settings::load(&path);
+        assert_eq!(s.selected_evm_chain, Some(EvmChain::EthMainnet));
+    }
+
+    #[test]
+    fn save_and_load_roundtrip_including_rpc_and_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut s = Settings::default();
+        s.selected_btc_network = Some(BtcNetwork::Testnet4);
+        s.selected_evm_chain = Some(EvmChain::BscTestnet);
+        s.selected_rpc
+            .insert(EvmChain::BscTestnet, "https://rpc.example.com".into());
+        s.custom_rpc
+            .insert(EvmChain::EthMainnet, "https://my.rpc".into());
+        let tok = TokenInfo {
+            chain: EvmChain::BscTestnet,
+            address: "0x1111111111111111111111111111111111111111".into(),
+            symbol: "TST".into(),
+            decimals: 18,
+            builtin: false,
+        };
+        assert!(s.add_custom_token(tok.clone()));
+        assert!(!s.add_custom_token(tok));
+        s.save(&path).unwrap();
+
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded.selected_btc_network, Some(BtcNetwork::Testnet4));
+        assert_eq!(loaded.selected_evm_chain, Some(EvmChain::BscTestnet));
+        assert_eq!(
+            loaded.rpc_for(EvmChain::BscTestnet).as_deref(),
+            Some("https://rpc.example.com")
+        );
+        assert_eq!(
+            loaded.rpc_for(EvmChain::EthMainnet).as_deref(),
+            Some("https://my.rpc")
+        );
+        assert_eq!(loaded.custom_tokens.len(), 1);
+        assert_eq!(loaded.custom_tokens[0].symbol, "TST");
+
+        let mut loaded = loaded;
+        assert!(loaded.remove_custom_token(
+            EvmChain::BscTestnet,
+            "0x1111111111111111111111111111111111111111"
+        ));
+        assert!(loaded.custom_tokens.is_empty());
+    }
+
+    #[test]
+    fn rpc_candidates_include_chainlist_then_fallbacks() {
+        let mut s = Settings::default();
+        let mut data = ChainlistData::default();
+        data.rpcs.insert(1, vec!["https://cl.example.com".into()]);
+        s.chainlist_cache = Some(ChainlistCache {
+            fetched_at: 0,
+            data,
+        });
+        let c = s.rpc_candidates(EvmChain::EthMainnet);
+        assert_eq!(c[0], "https://cl.example.com");
+        assert!(c.contains(&"https://ethereum-rpc.publicnode.com".to_string()));
+    }
+}

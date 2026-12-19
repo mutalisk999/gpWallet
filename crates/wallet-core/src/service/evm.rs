@@ -1,0 +1,578 @@
+use std::str::FromStr;
+
+use alloy::primitives::{Address, U256};
+
+use crate::config::ChainlistCache;
+use crate::error::{Result, WalletError};
+use crate::evm::chainlist::{self, ProbedRpc};
+use crate::evm::rpc::EvmRpc;
+use crate::evm::tokens::{
+    encode_transfer, format_units, parse_contract_address, parse_units, sanitize_token_text,
+    tokens_for_chain, TokenInfo,
+};
+use crate::evm::tx::{gas_with_buffer, sign_transaction, FeeQuote};
+use crate::evm::EvmChain;
+use crate::history::{evm_net_key, ChainKind, SendRecord, TxStatus};
+use crate::service::{Task, WalletService};
+
+const CHAINLIST_TTL_SECS: u64 = 24 * 3600;
+const MAX_CHAINLIST_PROBES: usize = 10;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AssetKind {
+    Native,
+    Erc20 { address: String },
+}
+
+#[derive(Clone, Debug)]
+pub struct AssetBalanceDto {
+    pub asset: AssetKind,
+    pub symbol: String,
+    pub decimals: u8,
+    pub balance_raw: String,
+    pub balance: String,
+    pub builtin: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct EvmAssetsDto {
+    pub chain: EvmChain,
+    pub address: String,
+    pub rpc_url: String,
+    pub assets: Vec<AssetBalanceDto>,
+    pub faucets: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RpcInfoDto {
+    pub chain: EvmChain,
+    pub current_url: Option<String>,
+    pub custom_override: Option<String>,
+    pub candidates: Vec<String>,
+    pub faucets: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct EvmDraft {
+    pub chain: EvmChain,
+    pub asset: AssetKind,
+    pub symbol: String,
+    pub decimals: u8,
+    pub to: String,
+    pub amount_raw: String,
+    pub amount: String,
+    pub gas_limit: u64,
+    pub fee_mode: String,
+    pub max_fee_per_gas_wei: String,
+    pub max_total_fee_wei: String,
+    pub rpc_url: String,
+    pub(crate) recipient: Address,
+    pub(crate) token_address: Option<Address>,
+    pub(crate) amount_units: U256,
+    pub(crate) fee: FeeQuote,
+    pub(crate) max_total_fee: U256,
+}
+
+#[derive(Clone, Debug)]
+pub struct EvmSendResult {
+    pub txid: String,
+    pub explorer_url: String,
+    pub nonce: u64,
+    pub gas_limit: u64,
+    pub max_fee_wei: String,
+}
+
+fn fee_mode_label(fee: &FeeQuote) -> &'static str {
+    match fee {
+        FeeQuote::Eip1559 { .. } => "EIP-1559",
+        FeeQuote::Legacy { .. } => "Legacy",
+    }
+}
+
+impl WalletService {
+    fn chainlist_is_stale(&self) -> bool {
+        let s = self.inner.settings.lock();
+        match &s.chainlist_cache {
+            Some(c) => crate::storage::now_unix().saturating_sub(c.fetched_at) > CHAINLIST_TTL_SECS,
+            None => true,
+        }
+    }
+
+    async fn refresh_chainlist_cache(&self) -> Result<()> {
+        let data = chainlist::fetch_chainlist(&self.inner.http, &EvmChain::all_chain_ids()).await?;
+        {
+            let mut s = self.inner.settings.lock();
+            s.chainlist_cache = Some(ChainlistCache {
+                fetched_at: crate::storage::now_unix(),
+                data,
+            });
+            s.save(&self.inner.settings_path)?;
+        }
+        Ok(())
+    }
+
+    async fn ensure_chainlist(&self) {
+        if self.chainlist_is_stale() {
+            // Best-effort: failures fall back to cached data / hardcoded RPCs.
+            let _ = self.refresh_chainlist_cache().await;
+        }
+    }
+
+    /// Probe a bounded candidate list for a chain and rank reachable endpoints by latency.
+    async fn rank_candidates(&self, chain: EvmChain) -> Result<Vec<ProbedRpc>> {
+        self.ensure_chainlist().await;
+        let candidates: Vec<String> = {
+            let s = self.inner.settings.lock();
+            let cl: Vec<String> = s
+                .chainlist_cache
+                .as_ref()
+                .and_then(|c| c.data.rpcs.get(&chain.chain_id()))
+                .cloned()
+                .unwrap_or_default();
+            let mut list: Vec<String> = Vec::new();
+            for u in cl.iter().take(MAX_CHAINLIST_PROBES) {
+                if !list.contains(u) {
+                    list.push(u.clone());
+                }
+            }
+            for u in chain.fallback_rpcs() {
+                if list.len() >= MAX_CHAINLIST_PROBES + 2 {
+                    break;
+                }
+                if !list.contains(&u.to_string()) {
+                    list.push(u.to_string());
+                }
+            }
+            list
+        };
+        Ok(chainlist::rank_rpcs(&self.inner.http, &candidates, chain.chain_id()).await)
+    }
+
+    /// Resolve a working, chain-verified RPC endpoint for `chain`, probing on demand.
+    pub(crate) async fn resolve_evm_rpc(&self, chain: EvmChain) -> Result<EvmRpc> {
+        let custom = self.inner.settings.lock().custom_rpc.get(&chain).cloned();
+        if let Some(url) = custom {
+            let rpc = EvmRpc::new(chain, &url)?;
+            rpc.verify_chain_id().await.map_err(|e| {
+                WalletError::Network(format!(
+                    "自定义 RPC 不可用：{e}。请在设置中更换或恢复自动选择"
+                ))
+            })?;
+            return Ok(rpc);
+        }
+
+        let selected = self.inner.settings.lock().selected_rpc.get(&chain).cloned();
+        if let Some(url) = selected {
+            if let Ok(rpc) = EvmRpc::new(chain, &url) {
+                if rpc.verify_chain_id().await.is_ok() {
+                    return Ok(rpc);
+                }
+            }
+        }
+
+        let ranked = self.rank_candidates(chain).await?;
+        let best = ranked.into_iter().next().ok_or_else(|| {
+            WalletError::Unavailable(format!(
+                "{}：没有可用的 RPC 节点，请检查网络或在设置中手动填写 RPC",
+                chain.short_label()
+            ))
+        })?;
+        {
+            let mut s = self.inner.settings.lock();
+            s.selected_rpc.insert(chain, best.url.clone());
+            let _ = s.save(&self.inner.settings_path);
+        }
+        let rpc = EvmRpc::new(chain, &best.url)?;
+        rpc.verify_chain_id().await?;
+        Ok(rpc)
+    }
+
+    /// Sync snapshot of RPC selection for the settings / EVM panels.
+    pub fn evm_rpc_info(&self, chain: EvmChain) -> RpcInfoDto {
+        let s = self.inner.settings.lock();
+        RpcInfoDto {
+            chain,
+            current_url: s.rpc_for(chain),
+            custom_override: s.custom_rpc.get(&chain).cloned(),
+            candidates: s.rpc_candidates(chain),
+            faucets: s.faucets_for(chain),
+        }
+    }
+
+    /// Force-refresh chainlist.org, re-probe, and select the fastest endpoint.
+    pub fn evm_reprobe(&self, chain: EvmChain) -> Task<Vec<ProbedRpc>> {
+        let svc = self.clone();
+        self.spawn_task(async move {
+            svc.refresh_chainlist_cache().await?;
+            let ranked = svc.rank_candidates(chain).await?;
+            if ranked.is_empty() {
+                return Err(WalletError::Unavailable(format!(
+                    "{}：所有候选 RPC 均不可用",
+                    chain.short_label()
+                )));
+            }
+            {
+                let mut s = svc.inner.settings.lock();
+                s.selected_rpc.insert(chain, ranked[0].url.clone());
+                let _ = s.save(&svc.inner.settings_path);
+            }
+            Ok(ranked)
+        })
+    }
+
+    /// Verify and save a user-specified RPC URL for `chain`.
+    pub fn evm_set_custom_rpc(&self, chain: EvmChain, url: String) -> Task<()> {
+        let svc = self.clone();
+        self.spawn_task(async move {
+            let trimmed = url.trim().to_string();
+            let rpc = EvmRpc::new(chain, &trimmed)?;
+            rpc.verify_chain_id().await?;
+            let mut s = svc.inner.settings.lock();
+            s.custom_rpc.insert(chain, trimmed);
+            s.save(&svc.inner.settings_path)?;
+            Ok(())
+        })
+    }
+
+    pub fn evm_clear_custom_rpc(&self, chain: EvmChain) {
+        let mut s = self.inner.settings.lock();
+        s.custom_rpc.remove(&chain);
+        let _ = s.save(&self.inner.settings_path);
+    }
+
+    /// Refresh native + token balances for the wallet's EVM address on `chain`.
+    pub fn evm_refresh_assets(&self, chain: EvmChain) -> Task<EvmAssetsDto> {
+        let svc = self.clone();
+        self.spawn_task(async move {
+            let (_, address_str) = svc.evm_secret_snapshot()?;
+            let owner = Address::from_str(&address_str)
+                .map_err(|_| WalletError::InvalidData("EVM 地址无效".into()))?;
+            let rpc = svc.resolve_evm_rpc(chain).await?;
+            let native = rpc.native_balance(owner).await?;
+            let tokens = {
+                let custom = svc.inner.settings.lock().custom_tokens.clone();
+                tokens_for_chain(chain, &custom)
+            };
+
+            let mut assets = vec![AssetBalanceDto {
+                asset: AssetKind::Native,
+                symbol: chain.native_symbol().to_string(),
+                decimals: chain.native_decimals(),
+                balance_raw: native.to_string(),
+                balance: format_units(native, chain.native_decimals()),
+                builtin: true,
+                error: None,
+            }];
+
+            let results = futures::future::join_all(tokens.iter().map(|t| {
+                let rpc = rpc.clone();
+                let token = t.clone();
+                async move {
+                    let addr = token.address_parsed()?;
+                    rpc.erc20_balance(addr, owner).await
+                }
+            }))
+            .await;
+
+            for (token, res) in tokens.iter().zip(results) {
+                match res {
+                    Ok(bal) => assets.push(AssetBalanceDto {
+                        asset: AssetKind::Erc20 {
+                            address: token.address.clone(),
+                        },
+                        symbol: token.symbol.clone(),
+                        decimals: token.decimals,
+                        balance_raw: bal.to_string(),
+                        balance: format_units(bal, token.decimals),
+                        builtin: token.builtin,
+                        error: None,
+                    }),
+                    Err(e) => assets.push(AssetBalanceDto {
+                        asset: AssetKind::Erc20 {
+                            address: token.address.clone(),
+                        },
+                        symbol: token.symbol.clone(),
+                        decimals: token.decimals,
+                        balance_raw: "0".into(),
+                        balance: "--".into(),
+                        builtin: token.builtin,
+                        error: Some(e.to_string()),
+                    }),
+                }
+            }
+
+            let faucets = svc.inner.settings.lock().faucets_for(chain);
+            Ok(EvmAssetsDto {
+                chain,
+                address: address_str,
+                rpc_url: rpc.url().to_string(),
+                assets,
+                faucets,
+            })
+        })
+    }
+
+    /// Read `decimals()` / `symbol()` from a contract and add it as a custom ERC-20.
+    /// If `symbol()` is non-standard, `symbol_override` is used when provided.
+    pub fn evm_add_custom_token(
+        &self,
+        chain: EvmChain,
+        address: String,
+        symbol_override: Option<String>,
+    ) -> Task<TokenInfo> {
+        let svc = self.clone();
+        self.spawn_task(async move {
+            let checksummed = parse_contract_address(&address)?;
+            {
+                let s = svc.inner.settings.lock();
+                let custom = s.custom_tokens.clone();
+                let exists = tokens_for_chain(chain, &custom)
+                    .iter()
+                    .any(|t| t.address.eq_ignore_ascii_case(&checksummed));
+                if exists {
+                    return Err(WalletError::InvalidData("该代币已在当前网络列表中".into()));
+                }
+            }
+            let token_addr = Address::from_str(&checksummed)
+                .map_err(|_| WalletError::InvalidAddress("合约地址无效".into()))?;
+            let rpc = svc.resolve_evm_rpc(chain).await?;
+            let meta = rpc.fetch_token_metadata(token_addr).await?;
+            let symbol = match meta.symbol {
+                Some(s) => s,
+                None => symbol_override
+                    .as_deref()
+                    .and_then(|s| sanitize_token_text(s, 16))
+                    .ok_or_else(|| {
+                        WalletError::InvalidData(
+                            "无法读取代币 symbol()，请手动填写代币符号后重试".into(),
+                        )
+                    })?,
+            };
+            let info = TokenInfo {
+                chain,
+                address: checksummed,
+                symbol,
+                decimals: meta.decimals,
+                builtin: false,
+            };
+            {
+                let mut s = svc.inner.settings.lock();
+                if !s.add_custom_token(info.clone()) {
+                    return Err(WalletError::InvalidData("该代币已在当前网络列表中".into()));
+                }
+                s.save(&svc.inner.settings_path)?;
+            }
+            Ok(info)
+        })
+    }
+
+    pub fn evm_remove_custom_token(&self, chain: EvmChain, address: &str) -> bool {
+        let mut s = self.inner.settings.lock();
+        let removed = s.remove_custom_token(chain, address);
+        if removed {
+            let _ = s.save(&self.inner.settings_path);
+        }
+        removed
+    }
+
+    fn resolve_asset(
+        &self,
+        chain: EvmChain,
+        asset: &AssetKind,
+    ) -> Result<(String, u8, Option<Address>)> {
+        match asset {
+            AssetKind::Native => Ok((
+                chain.native_symbol().to_string(),
+                chain.native_decimals(),
+                None,
+            )),
+            AssetKind::Erc20 { address } => {
+                let addr = Address::from_str(address.trim())
+                    .map_err(|_| WalletError::InvalidAddress("代币合约地址无效".into()))?;
+                let custom = self.inner.settings.lock().custom_tokens.clone();
+                let tokens = tokens_for_chain(chain, &custom);
+                let token = tokens
+                    .iter()
+                    .find(|t| t.address.eq_ignore_ascii_case(&addr.to_checksum(None)))
+                    .ok_or_else(|| WalletError::InvalidData("未知代币，请先刷新代币列表".into()))?;
+                Ok((token.symbol.clone(), token.decimals, Some(addr)))
+            }
+        }
+    }
+
+    /// Validate recipient, amount, balances, gas and fees; returns everything needed
+    /// for the confirmation dialog.
+    pub fn evm_preview_send(
+        &self,
+        chain: EvmChain,
+        asset: AssetKind,
+        to: String,
+        amount_input: String,
+    ) -> Task<EvmDraft> {
+        let svc = self.clone();
+        self.spawn_task(async move {
+            let (_, address_str) = svc.evm_secret_snapshot()?;
+            let from = Address::from_str(&address_str)
+                .map_err(|_| WalletError::InvalidData("EVM 地址无效".into()))?;
+            let recipient = Address::from_str(to.trim())
+                .map_err(|_| WalletError::InvalidAddress("收款地址格式无效".into()))?;
+            if recipient == Address::ZERO {
+                return Err(WalletError::InvalidAddress("不能向零地址转账".into()));
+            }
+            let (symbol, decimals, token_addr) = svc.resolve_asset(chain, &asset)?;
+            let amount_units = parse_units(&amount_input, decimals)?;
+            if amount_units == U256::ZERO {
+                return Err(WalletError::InvalidAmount("金额必须大于 0".into()));
+            }
+
+            let rpc = svc.resolve_evm_rpc(chain).await?;
+            let native_balance = rpc.native_balance(from).await?;
+
+            let (tx_to, value, data) = if let Some(token) = token_addr {
+                let token_balance = rpc.erc20_balance(token, from).await?;
+                if token_balance < amount_units {
+                    return Err(WalletError::InsufficientFunds(format!(
+                        "{} 余额不足（可用 {}）",
+                        symbol,
+                        format_units(token_balance, decimals)
+                    )));
+                }
+                (token, U256::ZERO, encode_transfer(recipient, amount_units))
+            } else {
+                (recipient, amount_units, Vec::new())
+            };
+
+            let estimate = rpc.estimate_gas(from, tx_to, value, data).await?;
+            let gas_limit = gas_with_buffer(estimate);
+            let fee = rpc.fee_quote().await?;
+            let max_total_fee = fee.max_total_fee(gas_limit);
+            let need_native = value.saturating_add(max_total_fee);
+            if native_balance < need_native {
+                return Err(WalletError::InsufficientFunds(format!(
+                    "{} 余额不足以支付金额和手续费上限（需要约 {} {}，可用 {} {}）",
+                    chain.native_symbol(),
+                    format_units(need_native, 18),
+                    chain.native_symbol(),
+                    format_units(native_balance, 18),
+                    chain.native_symbol()
+                )));
+            }
+
+            Ok(EvmDraft {
+                chain,
+                asset,
+                symbol,
+                decimals,
+                to: recipient.to_checksum(None),
+                amount_raw: amount_units.to_string(),
+                amount: format_units(amount_units, decimals),
+                gas_limit,
+                fee_mode: fee_mode_label(&fee).to_string(),
+                max_fee_per_gas_wei: fee.max_fee_per_gas().to_string(),
+                max_total_fee_wei: max_total_fee.to_string(),
+                rpc_url: rpc.url().to_string(),
+                recipient,
+                token_address: token_addr,
+                amount_units,
+                fee,
+                max_total_fee,
+            })
+        })
+    }
+
+    /// Compute the maximum sendable amount for the "Max" button.
+    /// Native coin reserves gas at the current fee caps; ERC-20 returns the token balance.
+    pub fn evm_max_amount(&self, chain: EvmChain, asset: AssetKind) -> Task<String> {
+        let svc = self.clone();
+        self.spawn_task(async move {
+            let (_, address_str) = svc.evm_secret_snapshot()?;
+            let owner = Address::from_str(&address_str)
+                .map_err(|_| WalletError::InvalidData("EVM 地址无效".into()))?;
+            let (_, decimals, token_addr) = svc.resolve_asset(chain, &asset)?;
+            let rpc = svc.resolve_evm_rpc(chain).await?;
+            if let Some(token) = token_addr {
+                let bal = rpc.erc20_balance(token, owner).await?;
+                return Ok(format_units(bal, decimals));
+            }
+            let balance = rpc.native_balance(owner).await?;
+            let fee = rpc.fee_quote().await?;
+            // A plain native transfer uses 21,000 gas; reserve the buffered limit at max fee.
+            let reserve = fee.max_total_fee(gas_with_buffer(21_000));
+            let max = balance.saturating_sub(reserve);
+            Ok(format_units(max, decimals))
+        })
+    }
+
+    /// Sign locally, broadcast and record a pending send. Sends are serialized so
+    /// two transactions never race for the same nonce.
+    pub fn evm_send(&self, draft: EvmDraft) -> Task<EvmSendResult> {
+        let svc = self.clone();
+        self.spawn_task(async move {
+            let (secret, address_str) = svc.evm_secret_snapshot()?;
+            let from = Address::from_str(&address_str)
+                .map_err(|_| WalletError::InvalidData("EVM 地址无效".into()))?;
+
+            // Serialize sends per wallet; guard is dropped when this scope ends.
+            let _send_guard = svc.inner.evm_send_lock.lock().await;
+
+            let rpc = EvmRpc::new(draft.chain, &draft.rpc_url)?;
+            rpc.verify_chain_id().await?;
+            let nonce = rpc.nonce_pending(from).await?;
+
+            let (tx_to, value, input) = match draft.token_address {
+                Some(token) => (
+                    token,
+                    U256::ZERO,
+                    encode_transfer(draft.recipient, draft.amount_units),
+                ),
+                None => (draft.recipient, draft.amount_units, Vec::new()),
+            };
+
+            let raw = sign_transaction(
+                &secret,
+                draft.chain.chain_id(),
+                nonce,
+                draft.gas_limit,
+                draft.fee,
+                tx_to,
+                value,
+                input,
+            )?;
+            let _node_txid = rpc.send_raw_transaction(&raw.raw).await?;
+            // The local hash is deterministic from the signed payload; use it as canonical.
+            let txid = raw.txid;
+
+            let record = SendRecord {
+                id: String::new(),
+                chain_kind: ChainKind::Evm,
+                network: evm_net_key(draft.chain).to_string(),
+                asset: draft.symbol.clone(),
+                decimals: draft.decimals,
+                amount: draft.amount_raw.clone(),
+                to: draft.to.clone(),
+                txid: txid.clone(),
+                // Upper bound until the receipt tells us the actual fee.
+                fee: draft.max_total_fee.to_string(),
+                created_at: 0,
+                status: TxStatus::Pending,
+                confirmations: 0,
+                error: None,
+                nonce: Some(nonce),
+            };
+            {
+                let mut hist = svc.inner.history.lock();
+                hist.add(record);
+                let _ = hist.save(&svc.inner.history_path);
+            }
+
+            Ok(EvmSendResult {
+                explorer_url: draft.chain.explorer_tx_url(&txid),
+                txid,
+                nonce,
+                gas_limit: draft.gas_limit,
+                max_fee_wei: draft.max_total_fee.to_string(),
+            })
+        })
+    }
+}

@@ -1,0 +1,306 @@
+//! Local send history page.
+
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use wallet_core::history::{
+    btc_network_from_key, evm_chain_from_key, ChainKind, SendRecord, TxStatus,
+};
+
+use crate::app::WalletApp;
+use crate::theme;
+use crate::widgets;
+use crate::widgets::*;
+
+fn record_network_label(rec: &SendRecord) -> String {
+    match rec.chain_kind {
+        ChainKind::Btc => btc_network_from_key(&rec.network)
+            .map(|n| {
+                if n.is_testnet() {
+                    "Bitcoin Testnet4 · 测试网".to_string()
+                } else {
+                    "Bitcoin Mainnet · 主网".to_string()
+                }
+            })
+            .unwrap_or_else(|| rec.network.clone()),
+        ChainKind::Evm => evm_chain_from_key(&rec.network)
+            .map(|c| {
+                format!(
+                    "{} · {}",
+                    c.short_label(),
+                    if c.is_testnet() {
+                        "测试网"
+                    } else {
+                        "主网"
+                    }
+                )
+            })
+            .unwrap_or_else(|| rec.network.clone()),
+    }
+}
+
+fn record_native(rec: &SendRecord) -> (String, u8, bool) {
+    // (symbol, decimals, is_testnet)
+    match rec.chain_kind {
+        ChainKind::Btc => {
+            let net = btc_network_from_key(&rec.network);
+            (
+                "BTC".to_string(),
+                8,
+                net.map(|n| n.is_testnet()).unwrap_or(false),
+            )
+        }
+        ChainKind::Evm => {
+            let chain = evm_chain_from_key(&rec.network);
+            (
+                chain
+                    .map(|c| c.native_symbol().to_string())
+                    .unwrap_or_else(|| "ETH".into()),
+                chain.map(|c| c.native_decimals()).unwrap_or(18),
+                chain.map(|c| c.is_testnet()).unwrap_or(false),
+            )
+        }
+    }
+}
+
+impl WalletApp {
+    pub(crate) fn render_history(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(page_title("发送记录"))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        chip(
+                            "hist-all",
+                            "全部",
+                            self.history_filter.is_none(),
+                            theme::ACCENT,
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| this.set_history_filter(None, cx),
+                        )),
+                    )
+                    .child(
+                        chip(
+                            "hist-btc",
+                            "BTC",
+                            self.history_filter == Some(ChainKind::Btc),
+                            theme::BTC,
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.set_history_filter(Some(ChainKind::Btc), cx)
+                            },
+                        )),
+                    )
+                    .child(
+                        chip(
+                            "hist-evm",
+                            "EVM",
+                            self.history_filter == Some(ChainKind::Evm),
+                            theme::EVM,
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.set_history_filter(Some(ChainKind::Evm), cx)
+                            },
+                        )),
+                    )
+                    .child(
+                        small_button(
+                            "hist-refresh",
+                            if self.history_loading {
+                                "刷新中…"
+                            } else {
+                                "刷新状态"
+                            },
+                            !self.history_loading,
+                        )
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.refresh_history(cx)),
+                        ),
+                    ),
+            );
+
+        let records: Vec<&SendRecord> = self
+            .history
+            .iter()
+            .filter(|r| match self.history_filter {
+                None => true,
+                Some(k) => r.chain_kind == k,
+            })
+            .collect();
+
+        let mut root = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(header)
+            .child(faint(
+                "仅记录本机发起的发送交易，数据保存在本地。待确认交易会定时查询链上状态；如长时间未确认，请检查网络手续费是否过低。",
+            ));
+
+        if records.is_empty() {
+            root = root.child(
+                card()
+                    .child(muted("暂无发送记录。").text_color(rgb(theme::TEXT_DIM)))
+                    .child(faint("完成第一笔 BTC 或 EVM 转账后，交易会显示在这里。")),
+            );
+            return root.into_any_element();
+        }
+
+        let mut list = div().flex().flex_col().gap_3();
+        for (idx, rec) in records.into_iter().enumerate() {
+            let net_label = record_network_label(rec);
+            let (native_symbol, native_decimals, is_testnet) = record_native(rec);
+            let status_badge: AnyElement = match rec.status {
+                TxStatus::Pending => badge("待确认", theme::WARN_SOFT, 0xf2cc60).into_any_element(),
+                TxStatus::Confirmed => badge(
+                    if rec.confirmations > 0 {
+                        format!("已确认 · {} 确认", rec.confirmations)
+                    } else {
+                        "已确认".to_string()
+                    },
+                    theme::GREEN_SOFT,
+                    0x7ee2a8,
+                )
+                .into_any_element(),
+                TxStatus::Failed => badge("失败", theme::DANGER_SOFT, 0xffb4ae).into_any_element(),
+            };
+            let amount_text = format!("{} {}", fmt_units(&rec.amount, rec.decimals), rec.asset);
+            let fee_text = format!("{} {}", fmt_units(&rec.fee, native_decimals), native_symbol);
+            let txid = rec.txid.clone();
+            let txid_copy = txid.clone();
+            let explorer = rec.explorer_url();
+            let to = rec.to.clone();
+            let error = rec.error.clone();
+            let created = format_time(rec.created_at);
+            let net_badge: AnyElement = if is_testnet {
+                badge(net_label, theme::GREEN_SOFT, 0x7ee2a8).into_any_element()
+            } else {
+                badge(net_label, theme::BTC_SOFT, theme::BTC).into_any_element()
+            };
+
+            let mut card_div = surface_box()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(net_badge)
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme::TEXT))
+                                        .child(amount_text),
+                                ),
+                        )
+                        .child(status_badge),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .child(faint("收款地址"))
+                        .child(
+                            div()
+                                .font_family(theme::MONO_FONT)
+                                .text_xs()
+                                .text_color(rgb(theme::TEXT_DIM))
+                                .child(to),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            div()
+                                .font_family(theme::MONO_FONT)
+                                .text_xs()
+                                .text_color(rgb(theme::TEXT_DIM))
+                                .child(short_txid(&txid)),
+                        )
+                        .child(
+                            small_button(
+                                SharedString::from(format!("hist-copy-{idx}")),
+                                "复制 Txid",
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
+                                    let text = txid_copy.clone();
+                                    this.copy(&text, "交易 ID", cx);
+                                },
+                            )),
+                        )
+                        .when_some(explorer, |d, url| {
+                            d.child(
+                                small_button(
+                                    SharedString::from(format!("hist-open-{idx}")),
+                                    "区块浏览器 ↗",
+                                    true,
+                                )
+                                .on_click(cx.listener(
+                                    move |_, _: &ClickEvent, _, cx| {
+                                        widgets::open_url(cx, &url);
+                                    },
+                                )),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_4()
+                        .child(faint(format!(
+                            "手续费（{}）：{}",
+                            if rec.status == TxStatus::Pending {
+                                "上限/预估"
+                            } else {
+                                "实际"
+                            },
+                            fee_text
+                        )))
+                        .child(faint(format!("时间：{created}")))
+                        .when_some(rec.nonce, |d, n| d.child(faint(format!("Nonce：{n}")))),
+                );
+
+            if let Some(err) = error {
+                card_div = card_div.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(0xffb4ae))
+                        .child(format!("错误：{err}")),
+                );
+            }
+            list = list.child(card_div);
+        }
+        root.child(list).into_any_element()
+    }
+}

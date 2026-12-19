@@ -1,0 +1,16 @@
+[package]
+name = "wallet-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "gpwallet"
+path = "src/main.rs"
+
+[dependencies]
+wallet-core = { path = "../wallet-core" }
+gpui-kit = "=1.0.0"
+qrcode = { version = "0.15", default-features = false }
+anyhow.workspace = true
+zeroize.workspace = true
