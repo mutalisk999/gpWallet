@@ -14,7 +14,9 @@ use wallet_core::history::{ChainKind, SendRecord};
 use wallet_core::service::btc::{
     BtcAccountDto, BtcAddressBalanceDto, BtcDraft, BtcFeesDto, BtcPrepared,
 };
-use wallet_core::service::evm::{AssetKind, EvmAssetsDto, EvmDraft, EvmPrepared, RpcInfoDto};
+use wallet_core::service::evm::{
+    AssetKind, EvmAssetsDto, EvmDraft, EvmFeesDto, EvmPrepared, RpcInfoDto,
+};
 use wallet_core::service::{WalletPreview, WalletService};
 use wallet_core::WalletError;
 use zeroize::Zeroizing;
@@ -149,6 +151,10 @@ pub struct WalletApp {
     pub(crate) evm_err: Option<String>,
     pub(crate) evm_loading: bool,
     pub(crate) evm_seq: u64,
+    pub(crate) evm_fees: Option<EvmFeesDto>,
+    pub(crate) evm_fees_err: Option<String>,
+    pub(crate) evm_fee_choice: usize,
+    pub(crate) evm_fees_seq: u64,
     /// Cached public EVM address of the unlocked wallet (set on unlock).
     pub(crate) evm_address: Option<String>,
     pub(crate) add_token: Option<AddTokenState>,
@@ -347,6 +353,10 @@ impl WalletApp {
             evm_err: None,
             evm_loading: false,
             evm_seq: 0,
+            evm_fees: None,
+            evm_fees_err: None,
+            evm_fee_choice: 1,
+            evm_fees_seq: 0,
             evm_address: None,
             add_token: None,
             add_token_seq: 0,
@@ -507,6 +517,7 @@ impl WalletApp {
         self.btc_seq += 1;
         self.btc_fees_seq += 1;
         self.evm_seq += 1;
+        self.evm_fees_seq += 1;
         self.rpc_seq += 1;
         self.send_seq += 1;
         self.history_seq += 1;
@@ -517,6 +528,8 @@ impl WalletApp {
         self.btc_balances = None;
         self.btc_accounts.clear();
         self.evm_assets = None;
+        self.evm_fees = None;
+        self.evm_fees_err = None;
         self.add_token = None;
         self.send = None;
         self.rpc_info = None;
@@ -600,6 +613,37 @@ impl WalletApp {
                     }
                     Err(e) => {
                         this.btc_fees_err = Some(e.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn refresh_evm_fees(&mut self, cx: &mut Context<Self>) {
+        if !self.service.is_unlocked() {
+            return;
+        }
+        let chain = self.evm_chain;
+        self.evm_fees_seq += 1;
+        let seq = self.evm_fees_seq;
+        let task = self.service.evm_fees(chain);
+        cx.spawn(async move |this, cx| {
+            let result = task
+                .await
+                .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
+            let _ = this.update(cx, |this, cx| {
+                if this.evm_fees_seq != seq || this.evm_chain != chain {
+                    return;
+                }
+                match result {
+                    Ok(fees) => {
+                        this.evm_fees = Some(fees);
+                        this.evm_fees_err = None;
+                    }
+                    Err(e) => {
+                        this.evm_fees_err = Some(e.to_string());
                     }
                 }
                 cx.notify();

@@ -19,14 +19,12 @@ pub struct BtcAccountDto {
     pub label: String,
     pub short_label: String,
     pub address: String,
-    pub change_address: String,
 }
 
 #[derive(Clone, Debug)]
 pub struct BtcAddressBalanceDto {
     pub kind: BtcAddressType,
     pub address: String,
-    pub change_address: String,
     pub confirmed_sat: u64,
     pub pending_sat: u64,
     pub utxo_count: usize,
@@ -141,13 +139,12 @@ impl WalletService {
         let seed = self.seed_snapshot()?;
         let mut out = Vec::with_capacity(4);
         for kind in BtcAddressType::ALL {
-            let (recv, change) = derive_pair(&seed, network, kind)?;
+            let recv = hd::derive_btc_address(&seed, network.network(), kind, false, 0)?;
             out.push(BtcAccountDto {
                 kind,
                 label: kind.label().to_string(),
                 short_label: kind.short_label().to_string(),
                 address: recv.address,
-                change_address: change.address,
             });
         }
         Ok(out)
@@ -178,7 +175,6 @@ impl WalletService {
                         Ok::<_, WalletError>(BtcAddressBalanceDto {
                             kind,
                             address: recv.address,
-                            change_address: change.address,
                             confirmed_sat,
                             pending_sat,
                             utxo_count,
@@ -226,8 +222,10 @@ impl WalletService {
             let recipient = parse_address(&to, network)?;
             let (recv, change) = derive_pair(&seed, network, kind)?;
             let client = svc.mempool_client(network);
+            // Legacy change UTXOs (/1/0) remain spendable, but new change is
+            // returned to the receive address (/0/0) of the same type.
             let utxos = fetch_utxos_for_kind(&client, &recv, &change).await?;
-            let change_script = ScriptBuf::from_bytes(change.script_pubkey.clone());
+            let change_script = ScriptBuf::from_bytes(recv.script_pubkey.clone());
             let dust = change_script.minimal_non_dust().to_sat();
             let recipient_script = recipient.script_pubkey().to_bytes();
             let sel = select_coins(
@@ -236,7 +234,7 @@ impl WalletService {
                 amount_sat,
                 fee_rate,
                 &recipient_script,
-                &change.script_pubkey,
+                &recv.script_pubkey,
                 dust,
             )?;
             Ok(BtcDraft {
@@ -314,8 +312,11 @@ impl WalletService {
             let recipient = parse_address(&draft.to, network)?;
             let (recv, change) = derive_pair(&seed, network, kind)?;
             let client = svc.mempool_client(network);
+            // New change goes back to the current receive address; UTXOs that
+            // were previously received on the legacy change address (/1/0) are
+            // still fetched and spent with their own key.
             let utxos = fetch_utxos_for_kind(&client, &recv, &change).await?;
-            let change_script = ScriptBuf::from_bytes(change.script_pubkey.clone());
+            let change_script = ScriptBuf::from_bytes(recv.script_pubkey.clone());
             let dust = change_script.minimal_non_dust().to_sat();
             let recipient_script = recipient.script_pubkey().to_bytes();
             let sel = select_coins(
@@ -324,7 +325,7 @@ impl WalletService {
                 draft.amount_sat,
                 draft.fee_rate,
                 &recipient_script,
-                &change.script_pubkey,
+                &recv.script_pubkey,
                 dust,
             )?;
             if sel.fee != draft.fee_sat
@@ -384,7 +385,7 @@ impl WalletService {
                 })
                 .collect();
             let change_output = if sel.change > 0 {
-                Some((&change, sel.change))
+                Some((&recv, sel.change))
             } else {
                 None
             };
@@ -560,6 +561,90 @@ mod tests {
         assert!(matches!(err, WalletError::Broadcast(_)));
         assert!(svc.history().is_empty());
         assert!(!dir.path().join("history.json").exists());
+    }
+
+    #[tokio::test]
+    async fn change_output_returns_to_receive_address() {
+        use crate::mnemonic;
+        use zeroize::Zeroizing;
+
+        const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let server = MockServer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let svc = WalletService::with_data_dir(dir.path().to_path_buf()).unwrap();
+        svc.set_mempool_base_override(Some(server.uri()));
+        svc.create_wallet(
+            Zeroizing::new(PHRASE.to_string()),
+            Zeroizing::new(String::new()),
+            Zeroizing::new("password123".to_string()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let network = BtcNetwork::Testnet4;
+        let kind = BtcAddressType::P2wpkh;
+        let accounts = svc.btc_accounts(network).unwrap();
+        let acc = accounts.iter().find(|a| a.kind == kind).unwrap();
+        let recv_addr = acc.address.clone();
+        let recipient_addr = accounts
+            .iter()
+            .find(|a| a.kind == BtcAddressType::P2tr)
+            .unwrap()
+            .address
+            .clone();
+        let parsed = mnemonic::validate(PHRASE).unwrap();
+        let seed = mnemonic::seed(&parsed, "");
+        let legacy_change_addr = hd::derive_btc_address(&seed, network.network(), kind, true, 0)
+            .unwrap()
+            .address;
+
+        Mock::given(method("GET"))
+            .and(path(format!("/address/{recv_addr}/utxo")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {
+                    "txid": "e".repeat(64),
+                    "vout": 0,
+                    "value": 500_000,
+                    "status": { "confirmed": true }
+                }
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/address/{legacy_change_addr}/utxo")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .mount(&server)
+            .await;
+
+        let draft = svc
+            .btc_preview_send(network, kind, recipient_addr.clone(), "0.001".into(), 2)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(draft.change_sat > 0);
+        let prepared = svc.btc_prepare_send(draft).await.unwrap().unwrap();
+
+        let tx: Transaction = deserialize_hex(&prepared.raw_hex).unwrap();
+        let recv_spk = parse_address(&recv_addr, network).unwrap().script_pubkey();
+        let recipient_spk = parse_address(&recipient_addr, network)
+            .unwrap()
+            .script_pubkey();
+        let legacy_spk = parse_address(&legacy_change_addr, network)
+            .unwrap()
+            .script_pubkey();
+        assert_eq!(tx.output.len(), 2);
+        assert!(tx
+            .output
+            .iter()
+            .any(|o| o.script_pubkey == recipient_spk && o.value.to_sat() == 100_000));
+        let change_out = tx
+            .output
+            .iter()
+            .find(|o| o.script_pubkey == recv_spk)
+            .expect("change output must go back to the receive address");
+        assert_eq!(change_out.value.to_sat(), prepared.change_sat);
+        assert!(!tx.output.iter().any(|o| o.script_pubkey == legacy_spk));
     }
 
     #[tokio::test]

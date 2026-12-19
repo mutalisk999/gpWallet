@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use wallet_core::btc::BtcNetwork;
 use wallet_core::evm::EvmChain;
-use wallet_core::service::evm::AssetKind;
+use wallet_core::service::evm::{AssetKind, EvmFeeTier, EvmFeeTierDto};
 use wallet_core::WalletError;
 
 use crate::app::{SendMode, SendOutcome, SendState, WalletApp};
@@ -90,9 +90,13 @@ impl WalletApp {
             busy_label: String::new(),
         });
         self.send_seq += 1;
+        self.evm_fee_choice = 1;
+        self.evm_fees = None;
+        self.evm_fees_err = None;
         self.clear_input(&self.send_to_input, window, cx);
         self.clear_input(&self.send_amount_input, window, cx);
         self.clear_input(&self.send_fee_input, window, cx);
+        self.refresh_evm_fees(cx);
         cx.notify();
     }
 
@@ -135,17 +139,37 @@ impl WalletApp {
         cx.notify();
     }
 
+    pub(crate) fn set_evm_fee_choice(&mut self, choice: usize, cx: &mut Context<Self>) {
+        if self.send.as_ref().is_some_and(|s| s.busy) {
+            return;
+        }
+        self.evm_fee_choice = choice;
+        if let Some(s) = self.send.as_mut() {
+            s.error = None;
+            s.evm_draft = None;
+            s.evm_prepared = None;
+        }
+        cx.notify();
+    }
+
+    fn evm_selected_tier(&self) -> EvmFeeTier {
+        match self.evm_fee_choice {
+            0 => EvmFeeTier::Slow,
+            1 => EvmFeeTier::Standard,
+            _ => EvmFeeTier::Fast,
+        }
+    }
+
     fn btc_selected_fee_rate(&self, cx: &Context<Self>) -> std::result::Result<u64, String> {
         match self.btc_fee_choice {
-            0..=3 => {
+            0..=2 => {
                 let Some(f) = &self.btc_fees else {
                     return Err("推荐费率尚未加载完成，请稍候重试或选择自定义费率".into());
                 };
                 Ok(match self.btc_fee_choice {
                     0 => f.fastest,
                     1 => f.half_hour,
-                    2 => f.hour,
-                    _ => f.economy,
+                    _ => f.hour,
                 })
             }
             _ => {
@@ -241,7 +265,9 @@ impl WalletApp {
             s.error = None;
         }
         cx.notify();
-        let task = self.service.evm_max_amount(chain, asset);
+        let task = self
+            .service
+            .evm_max_amount(chain, asset, self.evm_selected_tier());
         cx.spawn_in(window, async move |this, cx| {
             let result = task
                 .await
@@ -350,7 +376,13 @@ impl WalletApp {
                     s.error = None;
                 }
                 cx.notify();
-                let task = self.service.evm_preview_send(chain, asset, to, amount);
+                let task = self.service.evm_preview_send(
+                    chain,
+                    asset,
+                    to,
+                    amount,
+                    self.evm_selected_tier(),
+                );
                 cx.spawn(async move |this, cx| {
                     let result = task
                         .await
@@ -702,21 +734,16 @@ impl WalletApp {
         if is_btc {
             let fees = self.btc_fees.as_ref();
             let choice = self.btc_fee_choice;
-            let labels = ["最快", "半小时", "1 小时", "经济", "自定义"];
-            let values: [Option<u64>; 4] = match fees {
-                Some(f) => [
-                    Some(f.fastest),
-                    Some(f.half_hour),
-                    Some(f.hour),
-                    Some(f.economy),
-                ],
-                None => [None, None, None, None],
+            let labels = ["最快", "半小时", "1 小时", "自定义"];
+            let values: [Option<u64>; 3] = match fees {
+                Some(f) => [Some(f.fastest), Some(f.half_hour), Some(f.hour)],
+                None => [None, None, None],
             };
             let fee_row = div().flex().flex_row().flex_wrap().gap_2().children(
                 labels.iter().enumerate().map(|(i, label)| {
                     let text = match values.get(i).copied().flatten() {
-                        Some(v) => format!("{label} {v}"),
-                        None if i < 4 => format!("{label} --"),
+                        Some(v) => format!("{label} {v} sat/vB"),
+                        None if i < 3 => format!("{label} --"),
                         None => (*label).to_string(),
                     };
                     chip(
@@ -749,11 +776,66 @@ impl WalletApp {
                         }),
                 )
                 .child(fee_row);
-            if choice == 4 {
+            if choice == 3 {
                 c = c.child(Input::new(&self.send_fee_input).w_full());
             }
             if let Some(err) = &self.btc_fees_err {
                 c = c.child(faint(format!("推荐费率获取失败：{err}")));
+            }
+        } else {
+            let fees = self.evm_fees.as_ref().filter(|f| match &send.mode {
+                SendMode::Evm { chain, .. } => f.chain == *chain,
+                _ => false,
+            });
+            let choice = self.evm_fee_choice;
+            let labels = ["慢", "标准", "快"];
+            let tier_dtos: [Option<&EvmFeeTierDto>; 3] = match fees {
+                Some(f) => [f.tiers.first(), f.tiers.get(1), f.tiers.get(2)],
+                None => [None, None, None],
+            };
+            let fee_row = div().flex().flex_row().flex_wrap().gap_2().children(
+                labels.iter().enumerate().map(|(i, label)| {
+                    let text = match tier_dtos[i] {
+                        Some(t) => {
+                            format!("{} {} gwei", label, fmt_units(&t.max_fee_per_gas_wei, 9))
+                        }
+                        None => format!("{label} --"),
+                    };
+                    chip(
+                        SharedString::from(format!("evm-fee-choice-{i}")),
+                        text,
+                        choice == i,
+                        theme::ACCENT,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| this.set_evm_fee_choice(i, cx),
+                    ))
+                }),
+            );
+            c = c
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(field_label("手续费单价 (gwei / gas)"))
+                        .when(fees.is_none(), |d| {
+                            d.child(
+                                small_button("evm-fees-retry", "获取手续费", !busy).on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.refresh_evm_fees(cx)
+                                    }),
+                                ),
+                            )
+                        }),
+                )
+                .child(fee_row)
+                .child(faint(
+                    "三档单价来自当前 RPC（EIP-1559 feeHistory 或 gasPrice），实际费用按链上 Gas 用量结算。",
+                ));
+            if let Some(err) = &self.evm_fees_err {
+                c = c.child(faint(format!("手续费获取失败：{err}")));
             }
         }
 

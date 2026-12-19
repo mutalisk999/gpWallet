@@ -5,7 +5,7 @@ use alloy::primitives::{Address, U256};
 use crate::config::{ChainlistCache, MAX_CUSTOM_TOKENS_PER_CHAIN};
 use crate::error::{Result, WalletError};
 use crate::evm::chainlist::{self, ProbedRpc};
-use crate::evm::rpc::EvmRpc;
+use crate::evm::rpc::{EvmRpc, FeeTiers};
 use crate::evm::tokens::{
     encode_transfer, format_units, parse_contract_address, parse_units, sanitize_token_text,
     tokens_for_chain, TokenInfo,
@@ -36,6 +36,65 @@ pub struct AssetBalanceDto {
     pub balance: String,
     pub builtin: bool,
     pub error: Option<String>,
+}
+
+/// Selectable EVM fee tier (unit price per gas).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EvmFeeTier {
+    Slow,
+    Standard,
+    Fast,
+}
+
+impl EvmFeeTier {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Slow => "慢",
+            Self::Standard => "标准",
+            Self::Fast => "快",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct EvmFeeTierDto {
+    pub tier: EvmFeeTier,
+    pub label: String,
+    pub fee_mode: String,
+    pub max_fee_per_gas_wei: String,
+    pub max_priority_fee_per_gas_wei: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct EvmFeesDto {
+    pub chain: EvmChain,
+    /// Always ordered: slow, standard, fast.
+    pub tiers: Vec<EvmFeeTierDto>,
+}
+
+fn fee_tier_dto(tier: EvmFeeTier, fee: &FeeQuote) -> EvmFeeTierDto {
+    let priority = match fee {
+        FeeQuote::Eip1559 {
+            max_priority_fee_per_gas,
+            ..
+        } => *max_priority_fee_per_gas,
+        FeeQuote::Legacy { .. } => 0,
+    };
+    EvmFeeTierDto {
+        tier,
+        label: tier.label().to_string(),
+        fee_mode: fee_mode_label(fee).to_string(),
+        max_fee_per_gas_wei: fee.max_fee_per_gas().to_string(),
+        max_priority_fee_per_gas_wei: priority.to_string(),
+    }
+}
+
+fn select_fee_tier(tiers: &FeeTiers, tier: EvmFeeTier) -> FeeQuote {
+    match tier {
+        EvmFeeTier::Slow => tiers.slow,
+        EvmFeeTier::Standard => tiers.standard,
+        EvmFeeTier::Fast => tiers.fast,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -453,6 +512,25 @@ impl WalletService {
         }
     }
 
+    /// Three fee tiers (unit price per gas) for `chain`, derived from its RPC:
+    /// `eth_feeHistory` reward percentiles on EIP-1559 chains, or `eth_gasPrice`
+    /// based tiers on legacy chains such as BSC.
+    pub fn evm_fees(&self, chain: EvmChain) -> Task<EvmFeesDto> {
+        let svc = self.clone();
+        self.spawn_task(async move {
+            let rpc = svc.resolve_evm_rpc(chain).await?;
+            let tiers = rpc.fee_tiers().await?;
+            Ok(EvmFeesDto {
+                chain,
+                tiers: vec![
+                    fee_tier_dto(EvmFeeTier::Slow, &tiers.slow),
+                    fee_tier_dto(EvmFeeTier::Standard, &tiers.standard),
+                    fee_tier_dto(EvmFeeTier::Fast, &tiers.fast),
+                ],
+            })
+        })
+    }
+
     /// Validate recipient, amount, balances, gas and fees; returns everything needed
     /// for the confirmation dialog.
     pub fn evm_preview_send(
@@ -461,6 +539,7 @@ impl WalletService {
         asset: AssetKind,
         to: String,
         amount_input: String,
+        fee_tier: EvmFeeTier,
     ) -> Task<EvmDraft> {
         let svc = self.clone();
         self.spawn_task(async move {
@@ -497,7 +576,8 @@ impl WalletService {
 
             let estimate = rpc.estimate_gas(from, tx_to, value, data).await?;
             let gas_limit = gas_with_buffer(estimate);
-            let fee = rpc.fee_quote().await?;
+            let tiers = rpc.fee_tiers().await?;
+            let fee = select_fee_tier(&tiers, fee_tier);
             let max_total_fee = fee.max_total_fee(gas_limit);
             let need_native = value.saturating_add(max_total_fee);
             if native_balance < need_native {
@@ -535,7 +615,12 @@ impl WalletService {
 
     /// Compute the maximum sendable amount for the "Max" button.
     /// Native coin reserves gas at the current fee caps; ERC-20 returns the token balance.
-    pub fn evm_max_amount(&self, chain: EvmChain, asset: AssetKind) -> Task<String> {
+    pub fn evm_max_amount(
+        &self,
+        chain: EvmChain,
+        asset: AssetKind,
+        fee_tier: EvmFeeTier,
+    ) -> Task<String> {
         let svc = self.clone();
         self.spawn_task(async move {
             let (_, address_str) = svc.evm_secret_snapshot()?;
@@ -548,7 +633,8 @@ impl WalletService {
                 return Ok(format_units(bal, decimals));
             }
             let balance = rpc.native_balance(owner).await?;
-            let fee = rpc.fee_quote().await?;
+            let tiers = rpc.fee_tiers().await?;
+            let fee = select_fee_tier(&tiers, fee_tier);
             // A plain native transfer uses 21,000 gas; reserve the buffered limit at max fee.
             let reserve = fee.max_total_fee(gas_with_buffer(21_000));
             let max = balance.saturating_sub(reserve);

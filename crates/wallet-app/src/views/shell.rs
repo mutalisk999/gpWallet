@@ -70,6 +70,9 @@ impl WalletApp {
         self.evm_chain = chain;
         self.evm_assets = None;
         self.evm_err = None;
+        self.evm_fees = None;
+        self.evm_fees_err = None;
+        self.evm_fees_seq += 1;
         self.evm_seq += 1;
         self.refresh_evm(cx);
         cx.notify();

@@ -86,8 +86,6 @@ impl WalletApp {
         if let Some(acc) = account {
             let addr = acc.address.clone();
             let addr_copy = addr.clone();
-            let change = acc.change_address.clone();
-            let change_copy = change.clone();
             let explorer = net.explorer_address_url(&addr);
             let kind_label = acc.label.clone();
 
@@ -120,12 +118,8 @@ impl WalletApp {
                                 )
                                 .child(
                                     div().flex().flex_col().gap_1().mt_1()
-                                        .child(faint("找零地址（/1/0）"))
-                                        .child(mono_dim(change.clone()))
-                                        .child(small_button("btc-copy-change", "复制找零地址", true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                            let text = change_copy.clone();
-                                            this.copy(&text, "找零地址", cx);
-                                        })))
+                                        .child(faint("找零返回当前收款地址（/0/0）"))
+                                        .child(faint("找零资金会继续计入本地址余额，可直接再次花费。"))
                                 ),
                         ),
                 )
@@ -136,9 +130,7 @@ impl WalletApp {
                         .items_center()
                         .justify_between()
                         .child(faint(format!(
-                            "派生路径 m/{}/{}'/0'/0/0 · 找零 m/{}/{}'/1'/0",
-                            acc.kind.purpose(),
-                            net.coin_type(),
+                            "派生路径 m/{}'/{}'/0'/0/0 · 找零返回当前收款地址",
                             acc.kind.purpose(),
                             net.coin_type()
                         )))
@@ -283,7 +275,7 @@ impl WalletApp {
                     ),
             )
             .child(faint(
-                "付款仅花费当前地址类型的已确认 UTXO，找零返回同一类型的找零地址。费率与广播均通过 mempool.space。",
+                "付款仅花费当前地址类型的已确认 UTXO，找零返回当前收款地址。费率与广播均通过 mempool.space。",
             ));
         if let Some(err) = &self.btc_fees_err {
             right = right.child(faint(format!("推荐费率获取失败：{err}")));

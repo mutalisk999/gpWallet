@@ -10,7 +10,7 @@ pub struct Utxo {
     pub vout: u32,
     pub value: u64,
     pub confirmed: bool,
-    /// True when this UTXO belongs to the change address (index 1) rather than the receive address.
+    /// True when this UTXO belongs to the legacy change address (branch 1) rather than the receive address.
     pub change: bool,
 }
 

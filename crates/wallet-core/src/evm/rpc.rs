@@ -5,7 +5,7 @@ use alloy::eips::BlockNumberOrTag;
 use alloy::network::Ethereum;
 use alloy::primitives::{Address, Bytes, B256, U256};
 use alloy::providers::{Provider, RootProvider};
-use alloy::rpc::types::TransactionRequest;
+use alloy::rpc::types::{FeeHistory, TransactionRequest};
 use alloy::transports::http::reqwest::Url;
 
 use crate::error::{Result, WalletError};
@@ -22,6 +22,67 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(25);
 pub struct TokenMetadata {
     pub symbol: Option<String>,
     pub decimals: u8,
+}
+
+/// Three fee tiers (unit price per gas) derived from on-chain data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FeeTiers {
+    pub slow: FeeQuote,
+    pub standard: FeeQuote,
+    pub fast: FeeQuote,
+}
+
+/// Build three EIP-1559 quotes from a base fee and low / mid / high priority fees.
+pub fn eip1559_fee_tiers(
+    base_fee: u128,
+    priority_low: u128,
+    priority_mid: u128,
+    priority_high: u128,
+) -> FeeTiers {
+    let low = priority_low.min(priority_mid);
+    let high = priority_high.max(priority_mid);
+    let quote = |priority: u128| {
+        let (max_fee_per_gas, max_priority_fee_per_gas) = compute_eip1559_fees(base_fee, priority);
+        FeeQuote::Eip1559 {
+            max_fee_per_gas,
+            max_priority_fee_per_gas: max_priority_fee_per_gas.min(max_fee_per_gas),
+        }
+    };
+    FeeTiers {
+        slow: quote(low),
+        standard: quote(priority_mid),
+        fast: quote(high),
+    }
+}
+
+/// Build three legacy gas-price quotes around the node's current `eth_gasPrice`.
+pub fn legacy_fee_tiers(gas_price: u128) -> FeeTiers {
+    // Slow uses the node's suggested price (never below what the node accepts);
+    // standard and fast add a 10% / 25% bump for faster inclusion.
+    let standard = gas_price.max(gas_price.saturating_add(gas_price / 10));
+    let fast = standard.max(gas_price.saturating_add(gas_price / 4));
+    FeeTiers {
+        slow: FeeQuote::Legacy { gas_price },
+        standard: FeeQuote::Legacy {
+            gas_price: standard,
+        },
+        fast: FeeQuote::Legacy { gas_price: fast },
+    }
+}
+
+fn average_reward(history: &FeeHistory, index: usize) -> Option<u128> {
+    let rows = history.reward.as_ref()?;
+    let mut sum = 0u128;
+    let mut count = 0u128;
+    for row in rows {
+        if let Some(value) = row.get(index) {
+            if *value > 0 {
+                sum = sum.saturating_add(*value);
+                count += 1;
+            }
+        }
+    }
+    (count > 0).then(|| sum / count)
 }
 
 #[derive(Clone, Debug)]
@@ -244,6 +305,58 @@ impl EvmRpc {
         Ok(FeeQuote::Legacy { gas_price })
     }
 
+    /// Fee unit prices for three tiers (slow / standard / fast).
+    ///
+    /// EIP-1559 chains (base fee > 0): priority fees come from `eth_feeHistory`
+    /// reward percentiles (10 / 50 / 90) averaged over recent blocks, falling
+    /// back to `eth_maxPriorityFeePerGas`; `maxFeePerGas = 2 × baseFee + priority`.
+    /// Legacy chains (e.g. BSC): three gas prices around `eth_gasPrice`.
+    pub async fn fee_tiers(&self) -> Result<FeeTiers> {
+        let block = wait(self.provider.get_block_by_number(BlockNumberOrTag::Latest))
+            .await?
+            .map_err(map_rpc_error)?;
+        let base_fee = block
+            .as_ref()
+            .and_then(|b| b.header.base_fee_per_gas)
+            .unwrap_or(0);
+
+        if base_fee > 0 {
+            let history = match wait(self.provider.get_fee_history(
+                5,
+                BlockNumberOrTag::Latest,
+                &[10.0, 50.0, 90.0],
+            ))
+            .await
+            {
+                Ok(Ok(h)) => Some(h),
+                _ => None,
+            };
+            let low = history.as_ref().and_then(|h| average_reward(h, 0));
+            let mid = history.as_ref().and_then(|h| average_reward(h, 1));
+            let high = history.as_ref().and_then(|h| average_reward(h, 2));
+            let est_priority = match wait(self.provider.estimate_eip1559_fees()).await {
+                Ok(Ok(est)) => Some(est.max_priority_fee_per_gas),
+                _ => None,
+            };
+            // 1 gwei fallback keeps all three tiers usable if the node exposes
+            // neither reward percentiles nor a priority-fee estimate.
+            let mid = mid.or(est_priority).unwrap_or(1_000_000_000);
+            let low = low.unwrap_or(mid / 2);
+            let high = high.unwrap_or(mid.saturating_mul(2));
+            return Ok(eip1559_fee_tiers(base_fee as u128, low, mid, high));
+        }
+
+        let gas_price = wait(self.provider.get_gas_price())
+            .await?
+            .map_err(map_rpc_error)?;
+        if gas_price == 0 {
+            return Err(WalletError::Unavailable(
+                "RPC 返回的 gasPrice 为 0，请更换节点".into(),
+            ));
+        }
+        Ok(legacy_fee_tiers(gas_price))
+    }
+
     pub async fn send_raw_transaction(&self, raw: &[u8]) -> Result<String> {
         let pending = wait(self.provider.send_raw_transaction(raw))
             .await?
@@ -320,5 +433,58 @@ mod tests {
         assert!(EvmRpc::new(chain, "https://user@rpc.example.com").is_err());
         assert!(EvmRpc::new(chain, "https://rpc.example.com").is_ok());
         assert!(EvmRpc::new(chain, "http://127.0.0.1:8545").is_ok());
+    }
+
+    #[test]
+    fn eip1559_fee_tiers_are_monotonic() {
+        let t = eip1559_fee_tiers(10_000_000_000, 500_000_000, 1_000_000_000, 2_000_000_000);
+        let rate = |q: FeeQuote| q.max_fee_per_gas();
+        assert_eq!(rate(t.slow), 20_000_000_000 + 500_000_000);
+        assert_eq!(rate(t.standard), 20_000_000_000 + 1_000_000_000);
+        assert_eq!(rate(t.fast), 20_000_000_000 + 2_000_000_000);
+        assert!(rate(t.slow) <= rate(t.standard));
+        assert!(rate(t.standard) <= rate(t.fast));
+        match t.standard {
+            FeeQuote::Eip1559 {
+                max_fee_per_gas,
+                max_priority_fee_per_gas,
+            } => {
+                assert!(max_priority_fee_per_gas <= max_fee_per_gas);
+            }
+            _ => panic!("expected EIP-1559 quote"),
+        }
+        // Out-of-order priorities are clamped to keep the tiers ordered.
+        let clamped = eip1559_fee_tiers(1_000, 9_000, 5_000, 100);
+        assert!(rate(clamped.slow) <= rate(clamped.standard));
+        assert!(rate(clamped.standard) <= rate(clamped.fast));
+    }
+
+    #[test]
+    fn legacy_fee_tiers_are_monotonic_and_nonzero() {
+        let t = legacy_fee_tiers(1_000_000_000);
+        assert_eq!(
+            t.slow,
+            FeeQuote::Legacy {
+                gas_price: 1_000_000_000
+            }
+        );
+        assert_eq!(
+            t.standard,
+            FeeQuote::Legacy {
+                gas_price: 1_100_000_000
+            }
+        );
+        assert_eq!(
+            t.fast,
+            FeeQuote::Legacy {
+                gas_price: 1_250_000_000
+            }
+        );
+        for g in [1u128, 3, 9, 10, 100] {
+            let t = legacy_fee_tiers(g);
+            let p = |q: FeeQuote| q.max_fee_per_gas();
+            assert!(p(t.slow) <= p(t.standard));
+            assert!(p(t.standard) <= p(t.fast));
+        }
     }
 }
