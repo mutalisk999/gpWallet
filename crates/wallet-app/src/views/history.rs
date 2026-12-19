@@ -5,6 +5,7 @@ use gpui_kit::*;
 use wallet_core::history::{
     btc_network_from_key, evm_chain_from_key, ChainKind, SendRecord, TxStatus, CONFIRMATION_TARGET,
 };
+use wallet_core::i18n::{t, tf};
 
 use crate::app::{Tab, WalletApp};
 use crate::theme;
@@ -16,22 +17,21 @@ fn record_network_label(rec: &SendRecord) -> String {
         ChainKind::Btc => btc_network_from_key(&rec.network)
             .map(|n| {
                 if n.is_testnet() {
-                    "Bitcoin Testnet4 · 测试网".to_string()
+                    t("Bitcoin Testnet4 · 测试网").to_string()
                 } else {
-                    "Bitcoin Mainnet · 主网".to_string()
+                    t("Bitcoin Mainnet · 主网").to_string()
                 }
             })
             .unwrap_or_else(|| rec.network.clone()),
         ChainKind::Evm => evm_chain_from_key(&rec.network)
             .map(|c| {
-                format!(
-                    "{} · {}",
-                    c.short_label(),
+                tf(
                     if c.is_testnet() {
-                        "测试网"
+                        "{} · 测试网"
                     } else {
-                        "主网"
-                    }
+                        "{} · 主网"
+                    },
+                    &[t(c.short_label())],
                 )
             })
             .unwrap_or_else(|| rec.network.clone()),
@@ -69,7 +69,7 @@ impl WalletApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let header = page_header(
-            "发送记录",
+            t("发送记录"),
             div()
                 .flex()
                 .flex_row()
@@ -79,7 +79,7 @@ impl WalletApp {
                 .child(
                     chip(
                         "hist-all",
-                        "全部",
+                        t("全部"),
                         self.history_filter.is_none(),
                         theme::ACCENT,
                     )
@@ -115,9 +115,9 @@ impl WalletApp {
                     small_button(
                         "hist-refresh",
                         if self.history_loading {
-                            "刷新中…"
+                            t("刷新中…")
                         } else {
-                            "刷新状态"
+                            t("刷新状态")
                         },
                         !self.history_loading,
                     )
@@ -139,29 +139,28 @@ impl WalletApp {
             .flex_col()
             .gap_4()
             .child(header)
-            .child(faint(
+            .child(faint(t(
                 "仅记录本机发起的发送交易，数据保存在本地。待确认交易会定时查询链上状态；如长时间未确认，请检查网络手续费是否过低。",
-            ));
+            )));
 
         if records.is_empty() {
             root = root.child(
                 card()
-                    .child(card_title("暂无发送记录"))
-                    .child(muted("完成第一笔 BTC 或 EVM 转账后，交易会显示在这里。"))
+                    .child(card_title(t("暂无发送记录")))
+                    .child(muted(t("完成第一笔 BTC 或 EVM 转账后，交易会显示在这里。")))
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .gap_2()
                             .child(
-                                small_button("hist-empty-btc", "前往 Bitcoin 面板", true).on_click(
-                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                small_button("hist-empty-btc", t("前往 Bitcoin 面板"), true)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.select_tab(Tab::Btc, cx)
-                                    }),
-                                ),
+                                    })),
                             )
                             .child(
-                                small_button("hist-empty-evm", "前往 EVM 面板", true).on_click(
+                                small_button("hist-empty-evm", t("前往 EVM 面板"), true).on_click(
                                     cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.select_tab(Tab::Evm, cx)
                                     }),
@@ -180,22 +179,28 @@ impl WalletApp {
                 let (native_symbol, native_decimals, is_testnet) = record_native(rec);
                 let status_badge: AnyElement = match rec.status {
                     TxStatus::Pending => {
-                        badge("待确认", theme::WARN_SOFT, theme::WARN_TEXT).into_any_element()
+                        badge(t("待确认"), theme::WARN_SOFT, theme::WARN_TEXT).into_any_element()
                     }
                     TxStatus::Confirmed => badge(
                         if rec.confirmations >= CONFIRMATION_TARGET {
-                            format!("已确认 · {CONFIRMATION_TARGET}+ 确认")
+                            tf(
+                                "已确认 · {}+ 确认",
+                                &[CONFIRMATION_TARGET.to_string().as_str()],
+                            )
                         } else if rec.confirmations > 0 {
-                            format!("已确认 · {} 确认", rec.confirmations)
+                            tf(
+                                "已确认 · {} 确认",
+                                &[rec.confirmations.to_string().as_str()],
+                            )
                         } else {
-                            "已确认".to_string()
+                            t("已确认").to_string()
                         },
                         theme::GREEN_SOFT,
                         theme::GREEN_TEXT,
                     )
                     .into_any_element(),
                     TxStatus::Failed => {
-                        badge("失败", theme::DANGER_SOFT, theme::DANGER_TEXT).into_any_element()
+                        badge(t("失败"), theme::DANGER_SOFT, theme::DANGER_TEXT).into_any_element()
                     }
                 };
                 let amount_text = format!("{} {}", fmt_units(&rec.amount, rec.decimals), rec.asset);
@@ -246,7 +251,7 @@ impl WalletApp {
                             .flex_row()
                             .flex_wrap()
                             .gap_2()
-                            .child(faint("收款地址"))
+                            .child(faint(t("收款地址")))
                             .child(mono_dim(to)),
                     )
                     .child(
@@ -260,13 +265,13 @@ impl WalletApp {
                             .child(
                                 small_button(
                                     SharedString::from(format!("hist-copy-{idx}")),
-                                    "复制 Txid",
+                                    t("复制 Txid"),
                                     true,
                                 )
                                 .on_click(cx.listener(
                                     move |this, _: &ClickEvent, _, cx| {
                                         let text = txid_copy.clone();
-                                        this.copy(&text, "交易 ID", cx);
+                                        this.copy(&text, t("交易 ID"), cx);
                                     },
                                 )),
                             )
@@ -274,7 +279,7 @@ impl WalletApp {
                                 d.child(
                                     small_button(
                                         SharedString::from(format!("hist-open-{idx}")),
-                                        "区块浏览器 ↗",
+                                        t("区块浏览器 ↗"),
                                         true,
                                     )
                                     .on_click(cx.listener(
@@ -292,17 +297,21 @@ impl WalletApp {
                             .flex_wrap()
                             .items_center()
                             .gap_4()
-                            .child(faint(format!(
+                            .child(faint(tf(
                                 "手续费（{}）：{}",
-                                if rec.status == TxStatus::Pending {
-                                    "上限/预估"
-                                } else {
-                                    "实际"
-                                },
-                                fee_text
+                                &[
+                                    t(if rec.status == TxStatus::Pending {
+                                        "上限/预估"
+                                    } else {
+                                        "实际"
+                                    }),
+                                    fee_text.as_str(),
+                                ],
                             )))
-                            .child(faint(format!("时间：{created}")))
-                            .when_some(rec.nonce, |d, n| d.child(faint(format!("Nonce：{n}")))),
+                            .child(faint(tf("时间：{}", &[created.as_str()])))
+                            .when_some(rec.nonce, |d, n| {
+                                d.child(faint(tf("Nonce：{}", &[n.to_string().as_str()])))
+                            }),
                     );
 
                 if let Some(err) = error {
@@ -310,7 +319,9 @@ impl WalletApp {
                         div()
                             .text_xs()
                             .text_color(rgb(theme::DANGER_TEXT))
-                            .child(format!("错误：{err}")),
+                            // Stored errors are static keys; translate at render so
+                            // records persisted under the other language follow the switch.
+                            .child(tf("错误：{}", &[t(err.as_str())])),
                     );
                 }
                 card_div.into_any_element()

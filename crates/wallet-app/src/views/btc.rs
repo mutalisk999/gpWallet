@@ -4,6 +4,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use wallet_core::btc::BtcNetwork;
 use wallet_core::hd::BtcAddressType;
+use wallet_core::i18n::{t, tf};
 
 use crate::app::WalletApp;
 use crate::theme;
@@ -20,7 +21,7 @@ impl WalletApp {
         let net = self.btc_network;
 
         let network_row = page_header(
-            "Bitcoin 钱包",
+            t("Bitcoin 钱包"),
             div()
                 .flex()
                 .flex_row()
@@ -29,7 +30,7 @@ impl WalletApp {
                 .child(
                     chip(
                         "btc-net-main",
-                        "主网 Mainnet",
+                        t("主网 Mainnet"),
                         net == BtcNetwork::Mainnet,
                         theme::BTC,
                     )
@@ -40,7 +41,7 @@ impl WalletApp {
                 .child(
                     chip(
                         "btc-net-test4",
-                        "测试网 Testnet4",
+                        t("测试网 Testnet4"),
                         net == BtcNetwork::Testnet4,
                         theme::GREEN,
                     )
@@ -98,7 +99,7 @@ impl WalletApp {
                         .flex_row()
                         .items_center()
                         .gap_2()
-                        .child(card_title("收款地址"))
+                        .child(card_title(t("收款地址")))
                         .child(badge(kind_label, theme::BTC_SOFT, theme::BTC)))
                 .child(mono(addr.clone()).text_size(px(15.)))
                 .child(
@@ -106,20 +107,20 @@ impl WalletApp {
                         .child(qr_view(&addr, 176.))
                         .child(
                             div().flex().flex_col().gap_2().flex_1().min_w(px(0.))
-                                .child(muted("扫描二维码或复制地址收款。该地址由您的助记词确定性派生，可长期重复使用。"))
+                                .child(muted(t("扫描二维码或复制地址收款。该地址由您的助记词确定性派生，可长期重复使用。")))
                                 .child(div().flex().flex_row().flex_wrap().gap_2()
-                                    .child(small_button("btc-copy-addr", "复制收款地址", true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    .child(small_button("btc-copy-addr", t("复制收款地址"), true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                         let text = addr_copy.clone();
-                                        this.copy(&text, "收款地址", cx);
+                                        this.copy(&text, t("收款地址"), cx);
                                     })))
-                                    .child(small_button("btc-open-addr", "在浏览器中查看 ↗", true).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                    .child(small_button("btc-open-addr", t("在浏览器中查看 ↗"), true).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                                         widgets::open_url(cx, &explorer);
                                     })))
                                 )
                                 .child(
                                     div().flex().flex_col().gap_1().mt_1()
-                                        .child(faint("找零返回当前收款地址（/0/0）"))
-                                        .child(faint("找零资金会继续计入本地址余额，可直接再次花费。"))
+                                        .child(faint(t("找零返回当前收款地址（/0/0）")))
+                                        .child(faint(t("找零资金会继续计入本地址余额，可直接再次花费。")))
                                 ),
                         ),
                 )
@@ -129,13 +130,12 @@ impl WalletApp {
                         .flex_row()
                         .items_center()
                         .justify_between()
-                        .child(faint(format!(
+                        .child(faint(tf(
                             "派生路径 m/{}'/{}'/0'/0/0 · 找零返回当前收款地址",
-                            acc.kind.purpose(),
-                            net.coin_type()
+                            &[&acc.kind.purpose().to_string(), &net.coin_type().to_string()],
                         )))
                         .when(net.is_testnet(), |d| {
-                            d.child(small_button("btc-faucet", "Testnet4 水龙头 ↗", true).on_click(
+                            d.child(small_button("btc-faucet", t("Testnet4 水龙头 ↗"), true).on_click(
                                 cx.listener(|_, _: &ClickEvent, _, cx| {
                                     widgets::open_url(cx, "https://mempool.space/testnet4/faucet");
                                 }),
@@ -143,9 +143,9 @@ impl WalletApp {
                         }),
                 );
             if net.is_testnet() {
-                left = left.child(info_box(
+                left = left.child(info_box(t(
                     "当前为测试网 Testnet4，仅用于测试。测试币没有实际价值，可从水龙头领取。",
-                ));
+                )));
             }
             body = body.child(left);
         } else {
@@ -153,7 +153,7 @@ impl WalletApp {
                 card()
                     .flex_1()
                     .min_w(px(360.))
-                    .child(muted("正在派生地址…")),
+                    .child(muted(t("正在派生地址…"))),
             );
         }
 
@@ -161,12 +161,12 @@ impl WalletApp {
         let mut right = card()
             .flex_1()
             .min_w(px(300.))
-            .child(card_title("余额（已确认 / 待确认）"));
+            .child(card_title(t("余额（已确认 / 待确认）")));
         if self.btc_loading && self.btc_balances.is_none() {
-            right = right.child(muted("正在从 mempool.space 加载 UTXO…"));
+            right = right.child(muted(t("正在从 mempool.space 加载 UTXO…")));
         }
         if let Some(err) = &self.btc_balances_err {
-            right = right.child(error_box(format!("余额加载失败：{err}")));
+            right = right.child(error_box(tf("余额加载失败：{}", &[err])));
         }
         if let Some(bal) = balance {
             let confirmed = fmt_units(&bal.confirmed_sat.to_string(), 8);
@@ -177,7 +177,7 @@ impl WalletApp {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(faint("已确认余额"))
+                        .child(faint(t("已确认余额")))
                         .child(
                             div()
                                 .flex()
@@ -208,7 +208,7 @@ impl WalletApp {
                                 .flex()
                                 .flex_row()
                                 .justify_between()
-                                .child(muted("待确认"))
+                                .child(muted(t("待确认")))
                                 .child(
                                     div()
                                         .text_color(rgb(if bal.pending_sat > 0 {
@@ -224,11 +224,11 @@ impl WalletApp {
                                 .flex()
                                 .flex_row()
                                 .justify_between()
-                                .child(muted("已确认 UTXO"))
+                                .child(muted(t("已确认 UTXO")))
                                 .child(
                                     div()
                                         .text_color(rgb(theme::TEXT))
-                                        .child(format!("{} 个", bal.utxo_count)),
+                                        .child(tf("{} 个", &[&bal.utxo_count.to_string()])),
                                 ),
                         )
                         .child(
@@ -236,19 +236,19 @@ impl WalletApp {
                                 .flex()
                                 .flex_row()
                                 .justify_between()
-                                .child(muted("未确认 UTXO"))
+                                .child(muted(t("未确认 UTXO")))
                                 .child(
                                     div()
                                         .text_color(rgb(theme::TEXT))
-                                        .child(format!("{} 个", bal.pending_count)),
+                                        .child(tf("{} 个", &[&bal.pending_count.to_string()])),
                                 ),
                         ),
                 )
-                .child(faint(
+                .child(faint(t(
                     "仅已确认的 UTXO 可用于付款；待确认余额需等待区块确认。",
-                ));
+                )));
         } else if !self.btc_loading {
-            right = right.child(muted("暂无余额数据，请点击刷新。"));
+            right = right.child(muted(t("暂无余额数据，请点击刷新。")));
         }
 
         right = right
@@ -258,7 +258,7 @@ impl WalletApp {
                     .flex_row()
                     .gap_2()
                     .child(
-                        primary_button("btc-send-btn", "付款", self.btc_balances.is_some())
+                        primary_button("btc-send-btn", t("付款"), self.btc_balances.is_some())
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.open_btc_send(window, cx)
                             })),
@@ -266,7 +266,7 @@ impl WalletApp {
                     .child(
                         secondary_button(
                             "btc-refresh-btn",
-                            if self.btc_loading { "刷新中…" } else { "刷新余额" },
+                            if self.btc_loading { t("刷新中…") } else { t("刷新余额") },
                             !self.btc_loading,
                         )
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -275,10 +275,10 @@ impl WalletApp {
                     ),
             )
             .child(faint(
-                "付款仅花费当前地址类型的已确认 UTXO，找零返回当前收款地址。费率与广播均通过 mempool.space。",
+                t("付款仅花费当前地址类型的已确认 UTXO，找零返回当前收款地址。费率与广播均通过 mempool.space。"),
             ));
         if let Some(err) = &self.btc_fees_err {
-            right = right.child(faint(format!("推荐费率获取失败：{err}")));
+            right = right.child(faint(tf("推荐费率获取失败：{}", &[err])));
         }
 
         body = body.child(right);

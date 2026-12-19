@@ -5,6 +5,7 @@ use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, WalletError};
+use crate::i18n::tf;
 
 pub const CHAINLIST_URL: &str = "https://chainlist.org/rpcs.json";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -72,8 +73,9 @@ pub fn is_usable_rpc_url(url: &str) -> bool {
 
 /// Parse a raw chainlist `rpcs.json` payload, keeping only the requested chains.
 pub fn parse_chainlist(json: &str, wanted_chain_ids: &[u64]) -> Result<ChainlistData> {
-    let raw: Vec<RawChain> = serde_json::from_str(json)
-        .map_err(|e| WalletError::InvalidData(format!("chainlist 数据解析失败：{e}")))?;
+    let raw: Vec<RawChain> = serde_json::from_str(json).map_err(|e| {
+        WalletError::InvalidData(tf("chainlist 数据解析失败：{}", &[&e.to_string()]))
+    })?;
     let mut out = ChainlistData::default();
     for chain in raw {
         if !wanted_chain_ids.contains(&chain.chain_id) {
@@ -114,9 +116,9 @@ pub async fn fetch_chainlist(
         .await?;
     let status = resp.status();
     if !status.is_success() {
-        return Err(WalletError::Network(format!(
+        return Err(WalletError::Network(tf(
             "chainlist.org 返回 HTTP {}",
-            status.as_u16()
+            &[&status.as_u16().to_string()],
         )));
     }
     let text = resp.text().await?;

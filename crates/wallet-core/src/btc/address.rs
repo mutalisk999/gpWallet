@@ -5,6 +5,7 @@ use bitcoin::{Address, Network};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, WalletError};
+use crate::i18n::{t, tf};
 
 /// BTC networks supported by the wallet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -75,9 +76,9 @@ impl BtcNetwork {
 pub fn parse_address(input: &str, network: BtcNetwork) -> Result<Address<NetworkChecked>> {
     let trimmed = input.trim();
     let addr = Address::from_str(trimmed)
-        .map_err(|e| WalletError::InvalidAddress(format!("无法解析地址：{e}")))?;
+        .map_err(|e| WalletError::InvalidAddress(tf("无法解析地址：{}", &[&e.to_string()])))?;
     addr.require_network(network.network())
-        .map_err(|_| WalletError::InvalidAddress("地址不属于当前网络".into()))
+        .map_err(|_| WalletError::InvalidAddress(t("地址不属于当前网络").into()))
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ pub mod error;
 pub mod evm;
 pub mod hd;
 pub mod history;
+pub mod i18n;
 pub mod keystore;
 pub mod mnemonic;
 pub mod service;

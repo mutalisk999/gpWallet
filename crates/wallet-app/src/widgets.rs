@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use qrcode::{Color, EcLevel, QrCode};
+use wallet_core::i18n::t;
 
 use crate::theme;
 
@@ -546,7 +547,7 @@ pub fn qr_view(data: &str, size_px: f32) -> AnyElement {
             .justify_center()
             .text_xs()
             .text_color(rgb(theme::TEXT_FAINT))
-            .child("二维码生成失败")
+            .child(t("二维码生成失败"))
             .into_any_element();
     };
     div()

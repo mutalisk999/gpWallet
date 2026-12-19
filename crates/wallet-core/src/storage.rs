@@ -6,6 +6,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use crate::error::{Result, WalletError};
+use crate::i18n::t;
 
 /// Build a temp-file name that cannot collide with a concurrent writer's temp
 /// file (two writers sharing `<file>.tmp` can interleave or truncate each
@@ -27,7 +28,7 @@ pub(crate) fn write_bytes_atomic(path: &Path, contents: &[u8]) -> Result<()> {
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or_else(|| WalletError::Io("无效的文件路径".into()))?;
+        .ok_or_else(|| WalletError::Io(t("无效的文件路径").into()))?;
     let tmp = path.with_file_name(unique_tmp_name(file_name));
     let result = (|| -> Result<()> {
         {

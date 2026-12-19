@@ -5,6 +5,7 @@ use gpui_kit::*;
 use wallet_core::btc::BtcNetwork;
 use wallet_core::evm::EvmChain;
 use wallet_core::history::ChainKind;
+use wallet_core::i18n::{self, t, Lang};
 
 use crate::app::{Tab, WalletApp};
 use crate::theme;
@@ -182,7 +183,7 @@ impl WalletApp {
                                             .text_color(rgb(theme::TEXT))
                                             .child("GPWallet"),
                                     )
-                                    .child(faint("多链桌面钱包")),
+                                    .child(faint(t("多链桌面钱包"))),
                             ),
                     )
                     .child(
@@ -197,20 +198,26 @@ impl WalletApp {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(theme::TEXT_FAINT))
-                                    .child("导航"),
+                                    .child(t("导航")),
                             )
                             .child(self.nav_item("nav-btc", "Bitcoin", theme::BTC, Tab::Btc, cx))
-                            .child(self.nav_item("nav-evm", "EVM 网络", theme::EVM, Tab::Evm, cx))
+                            .child(self.nav_item(
+                                "nav-evm",
+                                t("EVM 网络"),
+                                theme::EVM,
+                                Tab::Evm,
+                                cx,
+                            ))
                             .child(self.nav_item(
                                 "nav-history",
-                                "发送记录",
+                                t("发送记录"),
                                 theme::ACCENT,
                                 Tab::History,
                                 cx,
                             ))
                             .child(self.nav_item(
                                 "nav-settings",
-                                "设置",
+                                t("设置"),
                                 theme::TEXT_FAINT,
                                 Tab::Settings,
                                 cx,
@@ -225,7 +232,7 @@ impl WalletApp {
                         .gap_1()
                         .px(px(4.))
                         .child(faint("GPWallet v0.1.0"))
-                        .child(faint("本地加密存储 · 密钥不上传")),
+                        .child(faint(t("本地加密存储 · 密钥不上传"))),
                 ),
             )
     }
@@ -236,25 +243,26 @@ impl WalletApp {
                 let net = self.btc_network;
                 if net.is_testnet() {
                     badge(
-                        "Bitcoin Testnet4 · 测试网",
+                        t("Bitcoin Testnet4 · 测试网"),
                         theme::GREEN_SOFT,
                         theme::GREEN_TEXT,
                     )
                     .into_any_element()
                 } else {
-                    badge("Bitcoin Mainnet · 主网", theme::BTC_SOFT, theme::BTC).into_any_element()
+                    badge(t("Bitcoin Mainnet · 主网"), theme::BTC_SOFT, theme::BTC)
+                        .into_any_element()
                 }
             }
             Tab::Evm => {
                 let chain = self.evm_chain;
                 let label = format!(
                     "{} · {}",
-                    chain.short_label(),
-                    if chain.is_testnet() {
+                    t(chain.short_label()),
+                    t(if chain.is_testnet() {
                         "测试网"
                     } else {
                         "主网"
-                    }
+                    })
                 );
                 if chain.is_testnet() {
                     badge(label, theme::GREEN_SOFT, theme::GREEN_TEXT).into_any_element()
@@ -263,9 +271,11 @@ impl WalletApp {
                 }
             }
             Tab::History => {
-                badge("本地发送记录", theme::ACCENT_SOFT, theme::ACCENT_TEXT).into_any_element()
+                badge(t("本地发送记录"), theme::ACCENT_SOFT, theme::ACCENT_TEXT).into_any_element()
             }
-            Tab::Settings => badge("设置", theme::CARD_HOVER, theme::TEXT_DIM).into_any_element(),
+            Tab::Settings => {
+                badge(t("设置"), theme::CARD_HOVER, theme::TEXT_DIM).into_any_element()
+            }
         };
 
         div()
@@ -296,7 +306,7 @@ impl WalletApp {
                                 div()
                                     .text_sm()
                                     .text_color(rgb(theme::TEXT_DIM))
-                                    .child("已解锁"),
+                                    .child(t("已解锁")),
                             ),
                     )
                     .child(div().w(px(1.)).h(px(18.)).bg(rgb(theme::BORDER)))
@@ -308,11 +318,37 @@ impl WalletApp {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(small_button("top-refresh", "刷新", true).on_click(
+                    .child(
+                        chip(
+                            "top-lang-zh",
+                            Lang::Zh.native_name(),
+                            i18n::current() == Lang::Zh,
+                            theme::ACCENT,
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| {
+                                this.set_language(Lang::Zh, window, cx)
+                            },
+                        )),
+                    )
+                    .child(
+                        chip(
+                            "top-lang-en",
+                            Lang::En.native_name(),
+                            i18n::current() == Lang::En,
+                            theme::ACCENT,
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| {
+                                this.set_language(Lang::En, window, cx)
+                            },
+                        )),
+                    )
+                    .child(small_button("top-refresh", t("刷新"), true).on_click(
                         cx.listener(|this, _: &ClickEvent, _, cx| this.refresh_current(cx)),
                     ))
                     .child(
-                        small_button("top-lock", "锁定钱包", true).on_click(cx.listener(
+                        small_button("top-lock", t("锁定钱包"), true).on_click(cx.listener(
                             |this, _: &ClickEvent, window, cx| this.lock_wallet(window, cx),
                         )),
                     ),

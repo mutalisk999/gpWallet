@@ -4,6 +4,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use wallet_core::evm::EvmChain;
+use wallet_core::i18n::{t, tf};
 use wallet_core::service::evm::{AssetBalanceDto, AssetKind};
 use wallet_core::WalletError;
 
@@ -52,7 +53,7 @@ impl WalletApp {
             .to_string();
         if address.is_empty() {
             if let Some(s) = self.add_token.as_mut() {
-                s.error = Some("请输入代币合约地址".into());
+                s.error = Some(t("请输入代币合约地址").into());
             }
             cx.notify();
             return;
@@ -77,7 +78,7 @@ impl WalletApp {
         cx.spawn(async move |this, cx| {
             let result = task
                 .await
-                .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
+                .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
             let _ = this.update(cx, |this, cx| {
                 if this.add_token_seq != seq {
                     return;
@@ -86,7 +87,10 @@ impl WalletApp {
                     Ok(info) => {
                         this.add_token = None;
                         this.notify_toast(
-                            format!("已添加代币 {}（{}）", info.symbol, info.address),
+                            tf(
+                                "已添加代币 {}（{}）",
+                                &[info.symbol.as_str(), info.address.as_str()],
+                            ),
                             false,
                             cx,
                         );
@@ -114,7 +118,7 @@ impl WalletApp {
         cx: &mut Context<Self>,
     ) {
         if self.service.evm_remove_custom_token(chain, &address) {
-            self.notify_toast("已移除自定义代币", false, cx);
+            self.notify_toast(t("已移除自定义代币"), false, cx);
             if chain == self.evm_chain {
                 self.refresh_evm(cx);
             }
@@ -137,18 +141,18 @@ impl WalletApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let kind_badge: AnyElement = match &asset.asset {
-            AssetKind::Native => badge("原生币", theme::BTC_SOFT, theme::BTC).into_any_element(),
+            AssetKind::Native => badge(t("原生币"), theme::BTC_SOFT, theme::BTC).into_any_element(),
             AssetKind::Erc20 { .. } => {
                 if asset.builtin {
-                    badge("内置", theme::ACCENT_SOFT, theme::ACCENT_TEXT).into_any_element()
+                    badge(t("内置"), theme::ACCENT_SOFT, theme::ACCENT_TEXT).into_any_element()
                 } else {
-                    badge("自定义", theme::WARN_SOFT, theme::WARN_TEXT).into_any_element()
+                    badge(t("自定义"), theme::WARN_SOFT, theme::WARN_TEXT).into_any_element()
                 }
             }
         };
         let contract_line = match &asset.asset {
-            AssetKind::Native => format!("{} 原生资产", chain.short_label()),
-            AssetKind::Erc20 { address } => format!("合约 {}", short_addr(address)),
+            AssetKind::Native => tf("{} 原生资产", &[t(chain.short_label())]),
+            AssetKind::Erc20 { address } => tf("合约 {}", &[short_addr(address).as_str()]),
         };
         let send_asset = asset.asset.clone();
         let send_symbol = asset.symbol.clone();
@@ -207,7 +211,7 @@ impl WalletApp {
                             .child(faint(contract_line))
                             .when_some(asset.error.as_deref(), |d, err| {
                                 d.child(
-                                    faint(format!("读取失败：{err}")).text_color(rgb(theme::WARN)),
+                                    faint(tf("读取失败：{}", &[err])).text_color(rgb(theme::WARN)),
                                 )
                             }),
                     ),
@@ -225,7 +229,7 @@ impl WalletApp {
                             .items_end()
                             .gap_1()
                             .when(asset.error.is_some(), |d| {
-                                d.child(faint("读取失败").text_color(rgb(theme::WARN)))
+                                d.child(faint(t("读取失败")).text_color(rgb(theme::WARN)))
                             })
                             .child(
                                 div()
@@ -238,7 +242,7 @@ impl WalletApp {
                     .child(
                         small_button(
                             SharedString::from(format!("evm-send-{idx}")),
-                            "发送",
+                            t("发送"),
                             asset.error.is_none(),
                         )
                         .when(asset.error.is_none(), |d| {
@@ -260,12 +264,12 @@ impl WalletApp {
         let chain = self.evm_chain;
 
         let header = page_header(
-            "EVM 网络",
+            t("EVM 网络"),
             div().flex().flex_row().flex_wrap().gap_2().children(
                 EvmChain::ALL.into_iter().enumerate().map(|(i, c)| {
                     chip(
                         SharedString::from(format!("evm-chain-{i}")),
-                        c.short_label(),
+                        t(c.short_label()),
                         chain == c,
                         if c.is_testnet() {
                             theme::GREEN
@@ -303,13 +307,13 @@ impl WalletApp {
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::WARN_TEXT))
-                        .child("测试网水龙头："),
+                        .child(t("测试网水龙头：")),
                 )
                 .children(faucets.iter().enumerate().map(|(i, url)| {
                     let url = url.clone();
                     small_button(
                         SharedString::from(format!("faucet-{i}")),
-                        format!("水龙头 {} ↗", i + 1),
+                        tf("水龙头 {} ↗", &[(i + 1).to_string().as_str()]),
                         true,
                     )
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
@@ -362,30 +366,37 @@ impl WalletApp {
                                     .flex_row()
                                     .items_center()
                                     .gap_2()
-                                    .child(card_title("EVM 收款地址"))
+                                    .child(card_title(t("EVM 收款地址")))
                                     .child(badge(
-                                        format!("{} · {}", chain.short_label(), if chain.is_testnet() { "测试网" } else { "主网" }),
+                                        tf(
+                                            if chain.is_testnet() {
+                                                "{} · 测试网"
+                                            } else {
+                                                "{} · 主网"
+                                            },
+                                            &[t(chain.short_label())],
+                                        ),
                                         if chain.is_testnet() { theme::GREEN_SOFT } else { theme::EVM_SOFT },
                                         if chain.is_testnet() { theme::GREEN_TEXT } else { theme::EVM_TEXT },
                                     )),
                             )
                             .child(mono(addr).text_size(px(15.)))
-                            .child(muted("同一助记词在所有支持的 EVM 链（ETH / BSC 主网与测试网）上共用此地址（m/44'/60'/0'/0/0）。"))
+                            .child(muted(t("同一助记词在所有支持的 EVM 链（ETH / BSC 主网与测试网）上共用此地址（m/44'/60'/0'/0/0）。")))
                             .child(
                                 div()
                                     .flex()
                                     .flex_row()
                                     .gap_2()
                                     .child(
-                                        small_button("evm-copy-addr", "复制地址", true).on_click(
+                                        small_button("evm-copy-addr", t("复制地址"), true).on_click(
                                             cx.listener(move |this, _: &ClickEvent, _, cx| {
                                                 let text = addr_copy.clone();
-                                                this.copy(&text, "收款地址", cx);
+                                                this.copy(&text, t("收款地址"), cx);
                                             }),
                                         ),
                                     )
                                     .child(
-                                        small_button("evm-open-addr", "在浏览器中查看 ↗", true)
+                                        small_button("evm-open-addr", t("在浏览器中查看 ↗"), true)
                                             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                                                 widgets::open_url(cx, &explorer);
                                             })),
@@ -409,18 +420,20 @@ impl WalletApp {
                         .flex_row()
                         .items_center()
                         .gap_2()
-                        .child(card_title("资产"))
-                        .when(loading, |d| d.child(faint("刷新中…"))),
+                        .child(card_title(t("资产")))
+                        .when(loading, |d| d.child(faint(t("刷新中…")))),
                 )
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .gap_2()
-                        .child(small_button("evm-refresh", "刷新余额", !loading).on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.refresh_evm(cx)),
-                        ))
-                        .child(small_button("evm-add-token", "添加代币", true).on_click(
+                        .child(
+                            small_button("evm-refresh", t("刷新余额"), !loading).on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.refresh_evm(cx)),
+                            ),
+                        )
+                        .child(small_button("evm-add-token", t("添加代币"), true).on_click(
                             cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.open_add_token(window, cx)
                             }),
@@ -429,7 +442,7 @@ impl WalletApp {
         );
 
         if let Some(err) = &self.evm_err {
-            assets_card = assets_card.child(error_box(format!("加载失败：{err}")));
+            assets_card = assets_card.child(error_box(tf("加载失败：{}", &[err.as_str()])));
         }
 
         match self.evm_assets.as_ref().filter(|a| a.chain == chain) {
@@ -442,16 +455,16 @@ impl WalletApp {
                     .collect();
                 assets_card = assets_card
                     .child(div().flex().flex_col().gap_2().children(rows))
-                    .child(faint(format!("当前 RPC：{}", dto.rpc_url)))
-                    .child(faint(
+                    .child(faint(tf("当前 RPC：{}", &[dto.rpc_url.as_str()])))
+                    .child(faint(t(
                         "RPC 节点来自 chainlist.org 并已校验 chainId；可在「设置」中重新测速或填写自定义 RPC。",
-                    ));
+                    )));
             }
             None => {
                 if loading {
-                    assets_card = assets_card.child(muted("正在连接 RPC 节点并读取余额…"));
+                    assets_card = assets_card.child(muted(t("正在连接 RPC 节点并读取余额…")));
                 } else if self.evm_err.is_none() {
-                    assets_card = assets_card.child(muted("点击「刷新余额」加载资产。"));
+                    assets_card = assets_card.child(muted(t("点击「刷新余额」加载资产。")));
                 }
             }
         }
@@ -480,32 +493,32 @@ impl WalletApp {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(page_title("添加自定义 ERC-20 代币"))
-                    .child(badge(chain.short_label(), theme::EVM_SOFT, theme::EVM_TEXT)),
+                    .child(page_title(t("添加自定义 ERC-20 代币")))
+                    .child(badge(t(chain.short_label()), theme::EVM_SOFT, theme::EVM_TEXT)),
             )
-            .child(muted(format!(
+            .child(muted(tf(
                 "代币将保存在本机并仅显示在 {} 网络中。",
-                chain.label()
+                &[t(chain.label())],
             )))
-            .child(field_label("合约地址"))
+            .child(field_label(t("合约地址")))
             .child(Input::new(&self.token_address_input).w_full())
-            .child(field_label("代币符号（可选）"))
+            .child(field_label(t("代币符号（可选）")))
             .child(Input::new(&self.token_symbol_input).w_full())
-            .child(faint(
+            .child(faint(t(
                 "将自动调用合约的 symbol() 与 decimals()（decimals 需在 0–36 之间）。若 symbol() 非标准或调用失败，请在上方手动填写符号后重试。",
-            ))
+            )))
             .when_some(state.error.as_deref(), |d, e| d.child(error_box(e)))
             .child(
                 action_row()
                     .child(
-                        secondary_button("token-cancel", "取消", !busy).on_click(cx.listener(
+                        secondary_button("token-cancel", t("取消"), !busy).on_click(cx.listener(
                             |this, _: &ClickEvent, _, cx| this.close_add_token(cx),
                         )),
                     )
                     .child(
                         primary_button(
                             "token-submit",
-                            if busy { "读取合约中…" } else { "读取并添加" },
+                            if busy { t("读取合约中…") } else { t("读取并添加") },
                             !busy,
                         )
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {

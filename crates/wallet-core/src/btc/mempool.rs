@@ -5,6 +5,7 @@ use serde::Deserialize;
 
 use crate::btc::address::BtcNetwork;
 use crate::error::{Result, WalletError};
+use crate::i18n::{t, tf};
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct UtxoStatus {
@@ -74,7 +75,7 @@ impl MempoolClient {
             .connect_timeout(Duration::from_secs(8))
             .user_agent("gpWallet/0.1")
             .build()
-            .map_err(|e| WalletError::other(format!("初始化网络客户端失败：{e}")))?;
+            .map_err(|e| WalletError::other(tf("初始化网络客户端失败：{}", &[&e.to_string()])))?;
         Ok(Self::with_client(base, http))
     }
 
@@ -98,19 +99,19 @@ impl MempoolClient {
         let status = resp.status();
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(WalletError::Network(format!(
+            return Err(WalletError::Network(tf(
                 "mempool.space 返回 HTTP {}：{}",
-                status.as_u16(),
-                truncate(&text, 160)
+                &[&status.as_u16().to_string(), &truncate(&text, 160)],
             )));
         }
-        serde_json::from_str::<T>(&text)
-            .map_err(|e| WalletError::InvalidData(format!("mempool.space 响应无法解析：{e}")))
+        serde_json::from_str::<T>(&text).map_err(|e| {
+            WalletError::InvalidData(tf("mempool.space 响应无法解析：{}", &[&e.to_string()]))
+        })
     }
 
     pub async fn address_utxos(&self, address: &str) -> Result<Vec<MempoolUtxo>> {
         if !valid_address_path(address) {
-            return Err(WalletError::InvalidAddress("地址格式无效".into()));
+            return Err(WalletError::InvalidAddress(t("地址格式无效").into()));
         }
         self.get_json(&format!("/address/{address}/utxo")).await
     }
@@ -121,22 +122,21 @@ impl MempoolClient {
 
     pub async fn tx_hex(&self, txid: &str) -> Result<String> {
         if !valid_txid(txid) {
-            return Err(WalletError::InvalidData("交易 ID 格式无效".into()));
+            return Err(WalletError::InvalidData(t("交易 ID 格式无效").into()));
         }
         let url = format!("{}/tx/{txid}/hex", self.base);
         let resp = self.http.get(&url).send().await?;
         let status = resp.status();
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(WalletError::Network(format!(
+            return Err(WalletError::Network(tf(
                 "获取前序交易失败（HTTP {}）：{}",
-                status.as_u16(),
-                truncate(&text, 160)
+                &[&status.as_u16().to_string(), &truncate(&text, 160)],
             )));
         }
         let hex = text.trim().to_string();
         if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(WalletError::InvalidData("前序交易数据格式无效".into()));
+            return Err(WalletError::InvalidData(t("前序交易数据格式无效").into()));
         }
         Ok(hex)
     }
@@ -145,7 +145,7 @@ impl MempoolClient {
     /// (the transaction is neither in the mempool nor mined).
     pub async fn tx_status_opt(&self, txid: &str) -> Result<Option<TxStatus>> {
         if !valid_txid(txid) {
-            return Err(WalletError::InvalidData("交易 ID 格式无效".into()));
+            return Err(WalletError::InvalidData(t("交易 ID 格式无效").into()));
         }
         let url = format!("{}/tx/{txid}/status", self.base);
         let resp = self.http.get(&url).send().await?;
@@ -155,21 +155,22 @@ impl MempoolClient {
             return Ok(None);
         }
         if !status.is_success() {
-            return Err(WalletError::Network(format!(
+            return Err(WalletError::Network(tf(
                 "mempool.space 返回 HTTP {}：{}",
-                status.as_u16(),
-                truncate(&text, 160)
+                &[&status.as_u16().to_string(), &truncate(&text, 160)],
             )));
         }
         serde_json::from_str::<TxStatus>(&text)
             .map(Some)
-            .map_err(|e| WalletError::InvalidData(format!("mempool.space 响应无法解析：{e}")))
+            .map_err(|e| {
+                WalletError::InvalidData(tf("mempool.space 响应无法解析：{}", &[&e.to_string()]))
+            })
     }
 
     pub async fn tx_status(&self, txid: &str) -> Result<TxStatus> {
-        self.tx_status_opt(txid)
-            .await?
-            .ok_or_else(|| WalletError::Network("mempool.space 返回 HTTP 404：交易不存在".into()))
+        self.tx_status_opt(txid).await?.ok_or_else(|| {
+            WalletError::Network(t("mempool.space 返回 HTTP 404：交易不存在").into())
+        })
     }
 
     /// Current chain tip height (used to compute confirmations).
@@ -179,14 +180,14 @@ impl MempoolClient {
         let status = resp.status();
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(WalletError::Network(format!(
+            return Err(WalletError::Network(tf(
                 "获取区块高度失败（HTTP {}）",
-                status.as_u16()
+                &[&status.as_u16().to_string()],
             )));
         }
         text.trim()
             .parse::<u32>()
-            .map_err(|_| WalletError::InvalidData("区块高度响应无效".into()))
+            .map_err(|_| WalletError::InvalidData(t("区块高度响应无效").into()))
     }
 
     /// Broadcast a signed raw transaction (hex). Returns the txid reported by mempool.space.
@@ -203,15 +204,15 @@ impl MempoolClient {
         let text = resp.text().await?;
         let trimmed = text.trim();
         if !status.is_success() {
-            return Err(WalletError::Broadcast(format!(
+            return Err(WalletError::Broadcast(tf(
                 "mempool.space 拒绝交易：{}",
-                truncate(trimmed, 240)
+                &[&truncate(trimmed, 240)],
             )));
         }
         if !valid_txid(trimmed) {
-            return Err(WalletError::Broadcast(format!(
+            return Err(WalletError::Broadcast(tf(
                 "广播返回了意外的响应：{}",
-                truncate(trimmed, 160)
+                &[&truncate(trimmed, 160)],
             )));
         }
         Ok(trimmed.to_string())

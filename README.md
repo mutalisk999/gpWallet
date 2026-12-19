@@ -1,6 +1,6 @@
 # GPWallet
 
-A local, encrypted, multi-chain desktop wallet built with Rust + GPUI (Windows-first), supporting receive and send for **Bitcoin** and **EVM (ETH / BSC)**. The interface is in Chinese.
+A local, encrypted, multi-chain desktop wallet built with Rust + GPUI (Windows-first), supporting receive and send for **Bitcoin** and **EVM (ETH / BSC)**. The interface supports Chinese (default) and English.
 
 [中文说明](README_CN.md)
 
@@ -20,7 +20,8 @@ A local, encrypted, multi-chain desktop wallet built with Rust + GPUI (Windows-f
   - Native coin + built-in tokens (ETH USDT/USDC, BSC USDT/USDC, Sepolia USDC) + custom ERC-20 import (reads `symbol()` / `decimals()`);
   - EIP-1559 preferred, automatic fallback to legacy pricing (e.g. BSC); three fee tiers (slow / standard / fast, shown in gwei per gas) derived from the active RPC (`eth_feeHistory` reward percentiles on EIP-1559 chains, `eth_gasPrice` based tiers on legacy chains); local signing, serialized nonces, pending records after broadcast.
 - **Send history**: records only transactions initiated on this machine (`history.json`); automatically refreshes BTC confirmation counts and EVM receipt status.
-- **UI**: Chinese dark theme built on GPUI 0.3 (via `gpui-kit 1.0.0`); default window 1220×800, vertical scrollbar when content overflows; release builds use the Windows GUI subsystem so no console window opens.
+- **UI**: dark theme built on GPUI 0.3 (via `gpui-kit 1.0.0`); default window 1220×800, vertical scrollbar when content overflows; release builds use the Windows GUI subsystem so no console window opens.
+- **Internationalization**: Chinese (default) and English UI, switchable from the language buttons on the unlock/welcome screens, the top bar, or the Settings page; the choice is saved in `settings.json` (`language`) and persists across restarts.
 
 ## Build & Run
 

@@ -24,6 +24,9 @@ pub struct ChainlistCache {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
     pub version: u32,
+    /// Interface language code ("zh" or "en"); missing means Chinese.
+    #[serde(default)]
+    pub language: Option<String>,
     #[serde(default)]
     pub selected_btc_network: Option<BtcNetwork>,
     #[serde(default)]
@@ -44,6 +47,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             version: SETTINGS_VERSION,
+            language: None,
             selected_btc_network: Some(BtcNetwork::Mainnet),
             selected_evm_chain: Some(EvmChain::EthMainnet),
             selected_rpc: HashMap::new(),
@@ -198,6 +202,21 @@ mod tests {
             "0x1111111111111111111111111111111111111111"
         ));
         assert!(loaded.custom_tokens.is_empty());
+    }
+
+    #[test]
+    fn language_setting_defaults_to_chinese_and_roundtrips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, b"{}").unwrap();
+        let l = Settings::load(&path);
+        assert_eq!(l.language, None);
+        let s = Settings {
+            language: Some("en".into()),
+            ..Settings::default()
+        };
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).language.as_deref(), Some("en"));
     }
 
     #[test]

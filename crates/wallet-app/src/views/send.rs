@@ -5,6 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use wallet_core::btc::BtcNetwork;
 use wallet_core::evm::EvmChain;
+use wallet_core::i18n::{t, tf};
 use wallet_core::service::evm::{AssetKind, EvmFeeTier, EvmFeeTierDto};
 use wallet_core::WalletError;
 
@@ -16,25 +17,25 @@ use crate::widgets::*;
 fn net_badge(net: BtcNetwork) -> Div {
     if net.is_testnet() {
         badge(
-            "Bitcoin Testnet4 · 测试网",
+            t("Bitcoin Testnet4 · 测试网"),
             theme::GREEN_SOFT,
             theme::GREEN_TEXT,
         )
     } else {
-        badge("Bitcoin Mainnet · 主网", theme::BTC_SOFT, theme::BTC)
+        badge(t("Bitcoin Mainnet · 主网"), theme::BTC_SOFT, theme::BTC)
     }
 }
 
 fn evm_badge(chain: EvmChain) -> Div {
     if chain.is_testnet() {
         badge(
-            format!("{} · 测试网", chain.short_label()),
+            tf("{} · 测试网", &[t(chain.short_label())]),
             theme::GREEN_SOFT,
             theme::GREEN_TEXT,
         )
     } else {
         badge(
-            format!("{} · 主网", chain.short_label()),
+            tf("{} · 主网", &[t(chain.short_label())]),
             theme::EVM_SOFT,
             theme::EVM_TEXT,
         )
@@ -164,7 +165,7 @@ impl WalletApp {
         match self.btc_fee_choice {
             0..=2 => {
                 let Some(f) = &self.btc_fees else {
-                    return Err("推荐费率尚未加载完成，请稍候重试或选择自定义费率".into());
+                    return Err(t("推荐费率尚未加载完成，请稍候重试或选择自定义费率").into());
                 };
                 Ok(match self.btc_fee_choice {
                     0 => f.fastest,
@@ -176,9 +177,9 @@ impl WalletApp {
                 let raw = self.read_input(&self.send_fee_input, cx).trim().to_string();
                 let v = raw
                     .parse::<u64>()
-                    .map_err(|_| "自定义费率必须是整数（sat/vB）".to_string())?;
+                    .map_err(|_| t("自定义费率必须是整数（sat/vB）").to_string())?;
                 if v == 0 || v > 100_000 {
-                    return Err("费率必须在 1–100000 sat/vB 之间".into());
+                    return Err(t("费率必须在 1–100000 sat/vB 之间").into());
                 }
                 Ok(v)
             }
@@ -209,7 +210,7 @@ impl WalletApp {
         };
         let to = self.read_input(&self.send_to_input, cx).trim().to_string();
         if to.is_empty() {
-            self.set_send_error("请先填写收款地址，再计算最大可发送金额".into());
+            self.set_send_error(t("请先填写收款地址，再计算最大可发送金额").into());
             cx.notify();
             return;
         }
@@ -217,7 +218,7 @@ impl WalletApp {
         let seq = self.send_seq;
         if let Some(s) = self.send.as_mut() {
             s.busy = true;
-            s.busy_label = "正在计算最大金额…".into();
+            s.busy_label = t("正在计算最大金额…").into();
             s.error = None;
         }
         cx.notify();
@@ -226,7 +227,7 @@ impl WalletApp {
         cx.spawn_in(window, async move |this, cx| {
             let result = task
                 .await
-                .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
+                .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.send_seq != seq {
                     return;
@@ -261,7 +262,7 @@ impl WalletApp {
         let seq = self.send_seq;
         if let Some(s) = self.send.as_mut() {
             s.busy = true;
-            s.busy_label = "正在计算最大金额…".into();
+            s.busy_label = t("正在计算最大金额…").into();
             s.error = None;
         }
         cx.notify();
@@ -271,7 +272,7 @@ impl WalletApp {
         cx.spawn_in(window, async move |this, cx| {
             let result = task
                 .await
-                .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
+                .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.send_seq != seq {
                     return;
@@ -303,12 +304,12 @@ impl WalletApp {
             .trim()
             .to_string();
         if to.is_empty() {
-            self.set_send_error("请输入收款地址".into());
+            self.set_send_error(t("请输入收款地址").into());
             cx.notify();
             return;
         }
         if amount.is_empty() {
-            self.set_send_error("请输入金额".into());
+            self.set_send_error(t("请输入金额").into());
             cx.notify();
             return;
         }
@@ -329,7 +330,7 @@ impl WalletApp {
                 let seq = self.send_seq;
                 if let Some(s) = self.send.as_mut() {
                     s.busy = true;
-                    s.busy_label = "正在获取 UTXO 并计算手续费…".into();
+                    s.busy_label = t("正在获取 UTXO 并计算手续费…").into();
                     s.error = None;
                 }
                 cx.notify();
@@ -339,7 +340,7 @@ impl WalletApp {
                 cx.spawn(async move |this, cx| {
                     let result = task
                         .await
-                        .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
+                        .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
                     let _ = this.update(cx, |this, cx| {
                         if this.send_seq != seq {
                             return;
@@ -372,7 +373,7 @@ impl WalletApp {
                 let seq = self.send_seq;
                 if let Some(s) = self.send.as_mut() {
                     s.busy = true;
-                    s.busy_label = format!("正在估算 {symbol} 交易手续费…");
+                    s.busy_label = tf("正在估算 {} 交易手续费…", &[symbol.as_str()]);
                     s.error = None;
                 }
                 cx.notify();
@@ -386,7 +387,7 @@ impl WalletApp {
                 cx.spawn(async move |this, cx| {
                     let result = task
                         .await
-                        .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
+                        .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
                     let _ = this.update(cx, |this, cx| {
                         if this.send_seq != seq {
                             return;
@@ -425,9 +426,9 @@ impl WalletApp {
             if let Some(s) = self.send.as_mut() {
                 s.busy = true;
                 s.busy_label = if btc_prepared.is_some() {
-                    "正在重新广播交易…".into()
+                    t("正在重新广播交易…").into()
                 } else {
-                    "正在签名并广播交易…".into()
+                    t("正在签名并广播交易…").into()
                 };
                 s.error = None;
             }
@@ -442,7 +443,7 @@ impl WalletApp {
                         let res = service
                             .btc_prepare_send(draft)
                             .await
-                            .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
+                            .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
                         match res {
                             Ok(p) => {
                                 let stored = p.clone();
@@ -453,7 +454,7 @@ impl WalletApp {
                                         }
                                         if let Some(s) = this.send.as_mut() {
                                             s.btc_prepared = Some(stored);
-                                            s.busy_label = "正在广播交易…".into();
+                                            s.busy_label = t("正在广播交易…").into();
                                             cx.notify();
                                         }
                                         true
@@ -483,7 +484,7 @@ impl WalletApp {
                 let result = service
                     .btc_broadcast(prepared)
                     .await
-                    .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
+                    .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
                 let _ = this.update(cx, |this, cx| {
                     if this.send_seq != seq {
                         return;
@@ -507,6 +508,7 @@ impl WalletApp {
                                     ),
                                     ("虚拟大小".into(), format!("{} vB", res.vsize)),
                                 ],
+                                fee_note: false,
                             });
                             this.refresh_history(cx);
                             this.refresh_btc_balances(cx);
@@ -532,9 +534,9 @@ impl WalletApp {
             if let Some(s) = self.send.as_mut() {
                 s.busy = true;
                 s.busy_label = if evm_prepared.is_some() {
-                    "正在重新广播交易…".into()
+                    t("正在重新广播交易…").into()
                 } else {
-                    "正在签名并广播交易…".into()
+                    t("正在签名并广播交易…").into()
                 };
                 s.error = None;
             }
@@ -548,7 +550,7 @@ impl WalletApp {
                         let res = service
                             .evm_prepare_send(draft)
                             .await
-                            .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
+                            .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
                         match res {
                             Ok(p) => {
                                 let stored = p.clone();
@@ -559,7 +561,7 @@ impl WalletApp {
                                         }
                                         if let Some(s) = this.send.as_mut() {
                                             s.evm_prepared = Some(stored);
-                                            s.busy_label = "正在广播交易…".into();
+                                            s.busy_label = t("正在广播交易…").into();
                                             cx.notify();
                                         }
                                         true
@@ -589,7 +591,7 @@ impl WalletApp {
                 let result = service
                     .evm_broadcast(prepared)
                     .await
-                    .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
+                    .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
                 let _ = this.update(cx, |this, cx| {
                     if this.send_seq != seq {
                         return;
@@ -605,15 +607,12 @@ impl WalletApp {
                                 lines: vec![
                                     (
                                         "手续费上限".into(),
-                                        format!(
-                                            "{} {}（实际以链上 Gas 用量为准）",
-                                            fmt_units(&res.max_fee_wei, 18),
-                                            native
-                                        ),
+                                        format!("{} {}", fmt_units(&res.max_fee_wei, 18), native),
                                     ),
                                     ("Gas Limit".into(), format!("{}", res.gas_limit)),
                                     ("Nonce".into(), format!("{}", res.nonce)),
                                 ],
+                                fee_note: true,
                             });
                             this.refresh_history(cx);
                             this.refresh_evm(cx);
@@ -636,9 +635,9 @@ impl WalletApp {
                     .as_ref()?
                     .iter()
                     .find(|b| b.kind == *kind)?;
-                Some(format!(
+                Some(tf(
                     "可用（已确认）：{} BTC",
-                    fmt_units(&bal.confirmed_sat.to_string(), 8)
+                    &[fmt_units(&bal.confirmed_sat.to_string(), 8).as_str()],
                 ))
             }
             SendMode::Evm {
@@ -649,7 +648,7 @@ impl WalletApp {
             } => {
                 let dto = self.evm_assets.as_ref().filter(|a| a.chain == *chain)?;
                 let a = dto.assets.iter().find(|a| &a.asset == asset)?;
-                Some(format!("可用：{} {}", a.balance, symbol))
+                Some(tf("可用：{} {}", &[a.balance.as_str(), symbol.as_str()]))
             }
         }
     }
@@ -659,11 +658,15 @@ impl WalletApp {
             return div().into_any_element();
         };
         let busy = send.busy;
-        let busy_label = send.busy_label.as_str();
+        let busy_label = if send.busy_label.is_empty() {
+            t("正在处理…")
+        } else {
+            send.busy_label.as_str()
+        };
 
         let (title, title_badge): (String, AnyElement) = match &send.mode {
             SendMode::Btc { kind } => (
-                "发送 BTC".to_string(),
+                t("发送 BTC").to_string(),
                 div()
                     .flex()
                     .flex_row()
@@ -674,7 +677,7 @@ impl WalletApp {
                     .into_any_element(),
             ),
             SendMode::Evm { chain, symbol, .. } => (
-                format!("发送 {symbol}"),
+                tf("发送 {}", &[symbol.as_str()]),
                 div()
                     .flex()
                     .flex_row()
@@ -697,7 +700,7 @@ impl WalletApp {
                     .child(page_title(title))
                     .child(title_badge),
             )
-            .child(field_label("收款地址"))
+            .child(field_label(t("收款地址")))
             .child(Input::new(&self.send_to_input).w_full());
 
         if let Some(line) = self.available_line() {
@@ -707,7 +710,7 @@ impl WalletApp {
         let is_btc = matches!(send.mode, SendMode::Btc { .. });
         let max_id: &'static str = if is_btc { "btc-max" } else { "evm-max" };
 
-        c = c.child(field_label("金额")).child(
+        c = c.child(field_label(t("金额"))).child(
             div()
                 .flex()
                 .flex_row()
@@ -719,7 +722,7 @@ impl WalletApp {
                         .child(Input::new(&self.send_amount_input).w_full()),
                 )
                 .child(
-                    small_button(max_id, if busy { "计算中…" } else { "最大" }, !busy)
+                    small_button(max_id, if busy { t("计算中…") } else { t("最大") }, !busy)
                         .h(px(34.))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             if is_btc {
@@ -734,7 +737,7 @@ impl WalletApp {
         if is_btc {
             let fees = self.btc_fees.as_ref();
             let choice = self.btc_fee_choice;
-            let labels = ["最快", "半小时", "1 小时", "自定义"];
+            let labels = [t("最快"), t("半小时"), t("1 小时"), t("自定义")];
             let values: [Option<u64>; 3] = match fees {
                 Some(f) => [Some(f.fastest), Some(f.half_hour), Some(f.hour)],
                 None => [None, None, None],
@@ -764,10 +767,10 @@ impl WalletApp {
                         .flex_row()
                         .items_center()
                         .justify_between()
-                        .child(field_label("手续费费率 (sat/vB)"))
+                        .child(field_label(t("手续费费率 (sat/vB)")))
                         .when(fees.is_none(), |d| {
                             d.child(
-                                small_button("btc-fees-retry", "获取推荐费率", !busy).on_click(
+                                small_button("btc-fees-retry", t("获取推荐费率"), !busy).on_click(
                                     cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.refresh_btc_fees(cx)
                                     }),
@@ -780,7 +783,7 @@ impl WalletApp {
                 c = c.child(Input::new(&self.send_fee_input).w_full());
             }
             if let Some(err) = &self.btc_fees_err {
-                c = c.child(faint(format!("推荐费率获取失败：{err}")));
+                c = c.child(faint(tf("推荐费率获取失败：{}", &[err.as_str()])));
             }
         } else {
             let fees = self.evm_fees.as_ref().filter(|f| match &send.mode {
@@ -788,7 +791,7 @@ impl WalletApp {
                 _ => false,
             });
             let choice = self.evm_fee_choice;
-            let labels = ["慢", "标准", "快"];
+            let labels = [t("慢"), t("标准"), t("快")];
             let tier_dtos: [Option<&EvmFeeTierDto>; 3] = match fees {
                 Some(f) => [f.tiers.first(), f.tiers.get(1), f.tiers.get(2)],
                 None => [None, None, None],
@@ -819,10 +822,10 @@ impl WalletApp {
                         .flex_row()
                         .items_center()
                         .justify_between()
-                        .child(field_label("手续费单价 (gwei / gas)"))
+                        .child(field_label(t("手续费单价 (gwei / gas)")))
                         .when(fees.is_none(), |d| {
                             d.child(
-                                small_button("evm-fees-retry", "获取手续费", !busy).on_click(
+                                small_button("evm-fees-retry", t("获取手续费"), !busy).on_click(
                                     cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.refresh_evm_fees(cx)
                                     }),
@@ -831,11 +834,11 @@ impl WalletApp {
                         }),
                 )
                 .child(fee_row)
-                .child(faint(
+                .child(faint(t(
                     "三档单价来自当前 RPC（EIP-1559 feeHistory 或 gasPrice），实际费用按链上 Gas 用量结算。",
-                ));
+                )));
             if let Some(err) = &self.evm_fees_err {
-                c = c.child(faint(format!("手续费获取失败：{err}")));
+                c = c.child(faint(tf("手续费获取失败：{}", &[err.as_str()])));
             }
         }
 
@@ -843,13 +846,13 @@ impl WalletApp {
             .when_some(send.error.as_deref(), |d, e| d.child(error_box(e)))
             .child(
                 action_row()
-                    .child(secondary_button("send-cancel", "取消", !busy).on_click(
+                    .child(secondary_button("send-cancel", t("取消"), !busy).on_click(
                         cx.listener(|this, _: &ClickEvent, window, cx| this.close_send(window, cx)),
                     ))
                     .child(
                         primary_button(
                             "send-next",
-                            if busy { busy_label } else { "下一步" },
+                            if busy { busy_label } else { t("下一步") },
                             !busy,
                         )
                         .on_click(
@@ -866,13 +869,17 @@ impl WalletApp {
             return div().into_any_element();
         };
         let busy = send.busy;
-        let busy_label = send.busy_label.as_str();
+        let busy_label = if send.busy_label.is_empty() {
+            t("正在处理…")
+        } else {
+            send.busy_label.as_str()
+        };
 
         let mut c = card().w(px(620.)).shadow_lg();
         if let Some(d) = &send.btc_draft {
             c = c
                 .child(page_header(
-                    "确认交易",
+                    t("确认交易"),
                     div()
                         .flex()
                         .flex_row()
@@ -882,32 +889,35 @@ impl WalletApp {
                 ))
                 .child(
                     surface_box()
-                        .child(kv_row("发送资产", "BTC", false))
-                        .child(kv_row("收款地址", d.to.clone(), true))
+                        .child(kv_row(t("发送资产"), "BTC", false))
+                        .child(kv_row(t("收款地址"), d.to.clone(), true))
                         .child(kv_row(
-                            "金额",
+                            t("金额"),
                             format!("{} BTC", fmt_units(&d.amount_sat.to_string(), 8)),
                             false,
                         ))
                         .child(kv_row(
-                            "手续费费率",
+                            t("手续费费率"),
                             format!("{} sat/vB", d.fee_rate),
                             false,
                         ))
-                        .child(kv_row("预估手续费", format!("{} sat", d.fee_sat), false))
+                        .child(kv_row(t("预估手续费"), format!("{} sat", d.fee_sat), false))
                         .child(kv_row(
-                            "找零",
+                            t("找零"),
                             format!("{} BTC", fmt_units(&d.change_sat.to_string(), 8)),
                             false,
                         ))
                         .child(kv_row(
-                            "合计支出",
+                            t("合计支出"),
                             format!("{} BTC", fmt_units(&d.total_sat.to_string(), 8)),
                             false,
                         ))
                         .child(kv_row(
-                            "输入 / 预估虚拟大小",
-                            format!("{} 个输入 · {} vB", d.input_count, d.vsize),
+                            t("输入 / 预估虚拟大小"),
+                            tf(
+                                "{} 个输入 · {} vB",
+                                &[&d.input_count.to_string(), &d.vsize.to_string()],
+                            ),
                             false,
                         )),
                 );
@@ -915,7 +925,7 @@ impl WalletApp {
             let native = d.chain.native_symbol();
             c = c
                 .child(page_header(
-                    "确认交易",
+                    t("确认交易"),
                     div()
                         .flex()
                         .flex_row()
@@ -927,39 +937,43 @@ impl WalletApp {
                 ))
                 .child({
                     let mut box_el =
-                        surface_box().child(kv_row("发送资产", d.symbol.clone(), false));
+                        surface_box().child(kv_row(t("发送资产"), d.symbol.clone(), false));
                     if let AssetKind::Erc20 { address } = &d.asset {
-                        box_el = box_el.child(kv_row("代币合约", address.clone(), true));
+                        box_el = box_el.child(kv_row(t("代币合约"), address.clone(), true));
                     }
                     box_el
-                        .child(kv_row("收款地址", d.to.clone(), true))
-                        .child(kv_row("金额", format!("{} {}", d.amount, d.symbol), false))
-                        .child(kv_row("网络", d.chain.label().to_string(), false))
-                        .child(kv_row("费用模式", d.fee_mode.clone(), false))
+                        .child(kv_row(t("收款地址"), d.to.clone(), true))
+                        .child(kv_row(
+                            t("金额"),
+                            format!("{} {}", d.amount, d.symbol),
+                            false,
+                        ))
+                        .child(kv_row(t("网络"), t(d.chain.label()).to_string(), false))
+                        .child(kv_row(t("费用模式"), d.fee_mode.clone(), false))
                         .child(kv_row("Gas Limit", format!("{}", d.gas_limit), false))
                         .child(kv_row(
-                            "最大 Gas 价格",
+                            t("最大 Gas 价格"),
                             format!("{} gwei", fmt_units(&d.max_fee_per_gas_wei, 9)),
                             false,
                         ))
                         .child(kv_row(
-                            "手续费上限",
+                            t("手续费上限"),
                             format!("{} {}", fmt_units(&d.max_total_fee_wei, 18), native),
                             false,
                         ))
-                        .child(kv_row("RPC 节点", d.rpc_url.clone(), true))
+                        .child(kv_row(t("RPC 节点"), d.rpc_url.clone(), true))
                 });
         }
 
         c = c
-            .child(warn_box(
+            .child(warn_box(t(
                 "请仔细核对收款地址与金额：链上交易广播后不可撤销。",
-            ))
+            )))
             .when_some(send.error.as_deref(), |x, e| x.child(error_box(e)))
             .child(
                 action_row()
                     .child(
-                        secondary_button("confirm-back", "返回修改", !busy).on_click(
+                        secondary_button("confirm-back", t("返回修改"), !busy).on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| this.send_back_to_form(cx)),
                         ),
                     )
@@ -970,12 +984,12 @@ impl WalletApp {
                                 busy_label
                             } else if send.error.is_some() {
                                 if send.btc_prepared.is_some() || send.evm_prepared.is_some() {
-                                    "重新广播"
+                                    t("重新广播")
                                 } else {
-                                    "重试"
+                                    t("重试")
                                 }
                             } else {
-                                "确认签名并广播"
+                                t("确认签名并广播")
                             },
                             !busy,
                         )
@@ -992,12 +1006,19 @@ impl WalletApp {
         let txid_copy = txid.clone();
         let url_open = outcome.explorer_url.clone();
 
-        let lines = div().flex().flex_col().gap_2().children(
-            outcome
-                .lines
-                .iter()
-                .map(|(k, v)| kv_row(k, v.clone(), false)),
-        );
+        let lines = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children(
+                outcome
+                    .lines
+                    .iter()
+                    .map(|(k, v)| kv_row(t(k), v.clone(), false)),
+            )
+            .when(outcome.fee_note, |d| {
+                d.child(faint(t("实际以链上 Gas 用量为准")))
+            });
 
         card()
             .w(px(620.))
@@ -1008,17 +1029,17 @@ impl WalletApp {
                     .flex_row()
                     .items_center()
                     .gap_3()
-                    .child(page_title("交易已广播"))
+                    .child(page_title(t("交易已广播")))
                     .child(badge(
-                        "已提交 · 等待确认",
+                        t("已提交 · 等待确认"),
                         theme::GREEN_SOFT,
                         theme::GREEN_TEXT,
                     )),
             )
-            .child(muted("交易已发送至网络。状态会自动更新到「发送记录」。"))
+            .child(muted(t("交易已发送至网络。状态会自动更新到「发送记录」。")))
             .child(
                 surface_box()
-                    .child(faint("交易 ID (Txid)"))
+                    .child(faint(t("交易 ID (Txid)")))
                     .child(mono(txid.clone()))
                     .child(
                         div()
@@ -1026,25 +1047,24 @@ impl WalletApp {
                             .flex_row()
                             .gap_2()
                             .child(
-                                small_button("result-copy-txid", "复制 Txid", true).on_click(
+                                small_button("result-copy-txid", t("复制 Txid"), true).on_click(
                                     cx.listener(move |this, _: &ClickEvent, _, cx| {
                                         let text = txid_copy.clone();
-                                        this.copy(&text, "交易 ID", cx);
+                                        this.copy(&text, t("交易 ID"), cx);
                                     }),
                                 ),
                             )
                             .child(
-                                small_button("result-open", "在区块浏览器中查看 ↗", true).on_click(
-                                    cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                small_button("result-open", t("在区块浏览器中查看 ↗"), true)
+                                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                                         widgets::open_url(cx, &url_open);
-                                    }),
-                                ),
+                                    })),
                             ),
                     )
                     .child(lines),
             )
             .child(div().flex().flex_row().justify_end().child(
-                primary_button("result-done", "完成", true).on_click(
+                primary_button("result-done", t("完成"), true).on_click(
                     cx.listener(|this, _: &ClickEvent, window, cx| this.close_send(window, cx)),
                 ),
             ))

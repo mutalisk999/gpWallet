@@ -20,6 +20,7 @@ use crate::error::{Result, WalletError};
 use crate::evm::{EvmChain, TokenInfo};
 use crate::hd;
 use crate::history::History;
+use crate::i18n::{self, t, tf, Lang};
 use crate::keystore;
 use crate::mnemonic;
 
@@ -95,24 +96,32 @@ impl WalletService {
         Self::with_data_dir(dir)
     }
 
+    /// Create a service backed by `data_dir` and apply the persisted interface
+    /// language to the process-global [`crate::i18n`] state.
+    ///
+    /// Because the language is global, only one service per process should be
+    /// active: constructing two services with different `settings.language`
+    /// values would make the last one win for both (tests that need a specific
+    /// language should use `i18n::translate_in`/`tf_in` instead).
     pub fn with_data_dir(data_dir: PathBuf) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .thread_name("gpwallet-core")
             .build()
-            .map_err(|e| WalletError::other(format!("创建异步运行时失败：{e}")))?;
+            .map_err(|e| WalletError::other(tf("创建异步运行时失败：{}", &[&e.to_string()])))?;
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(45))
             .user_agent("gpWallet/0.1")
             .build()
-            .map_err(|e| WalletError::other(format!("初始化网络客户端失败：{e}")))?;
+            .map_err(|e| WalletError::other(tf("初始化网络客户端失败：{}", &[&e.to_string()])))?;
 
         let keystore_path = data_dir.join("keystore.json");
         let settings_path = data_dir.join("settings.json");
         let history_path = data_dir.join("history.json");
         let settings = Settings::load(&settings_path);
+        i18n::set(Lang::from_setting(settings.language.as_deref()));
         let history = History::load(&history_path);
 
         Ok(Self {
@@ -148,14 +157,14 @@ impl WalletService {
             snapshot.save(&inner.settings_path)
         })
         .await
-        .map_err(|e| WalletError::other(format!("保存设置后台任务失败：{e}")))?
+        .map_err(|e| WalletError::other(tf("保存设置后台任务失败：{}", &[&e.to_string()])))?
     }
 
     /// Persist settings, logging (not hiding) I/O failures. Settings are
     /// non-critical state, so callers do not abort the user action when saving fails.
     pub(crate) async fn persist_settings_logged(&self) {
         if let Err(e) = self.persist_settings_serialized().await {
-            eprintln!("保存设置失败：{e}");
+            eprintln!("{}", tf("保存设置失败：{}", &[&e.to_string()]));
         }
     }
 
@@ -182,8 +191,8 @@ impl WalletService {
         .await;
         match result {
             Ok(Ok(())) => {}
-            Ok(Err(e)) => eprintln!("保存发送记录失败：{e}"),
-            Err(e) => eprintln!("保存发送记录后台任务失败：{e}"),
+            Ok(Err(e)) => eprintln!("{}", tf("保存发送记录失败：{}", &[&e.to_string()])),
+            Err(e) => eprintln!("{}", tf("保存发送记录后台任务失败：{}", &[&e.to_string()])),
         }
     }
 
@@ -305,7 +314,7 @@ impl WalletService {
             let unlocked = tokio::task::spawn_blocking(move || -> Result<UnlockedWallet> {
                 if keystore::keystore_exists(&path) {
                     return Err(WalletError::InvalidData(
-                        "已存在本地钱包，请先解锁或重置钱包".into(),
+                        t("已存在本地钱包，请先解锁或重置钱包").into(),
                     ));
                 }
                 let parsed = mnemonic::validate(&mnemonic)?;
@@ -321,7 +330,7 @@ impl WalletService {
                 })
             })
             .await
-            .map_err(|e| WalletError::other(format!("后台任务失败：{e}")))??;
+            .map_err(|e| WalletError::other(tf("后台任务失败：{}", &[&e.to_string()])))??;
             *inner.wallet.lock() = Some(unlocked);
             Ok(())
         })
@@ -335,7 +344,7 @@ impl WalletService {
             let unlocked = tokio::task::spawn_blocking(move || -> Result<UnlockedWallet> {
                 let decrypted = keystore::unlock_keystore(&path, &password)?;
                 let parsed = mnemonic::validate(&decrypted.mnemonic)
-                    .map_err(|_| WalletError::InvalidData("密钥库中的助记词无效".into()))?;
+                    .map_err(|_| WalletError::InvalidData(t("密钥库中的助记词无效").into()))?;
                 let seed = mnemonic::seed(&parsed, &decrypted.passphrase);
                 let evm_secret = hd::derive_evm_secret(&seed)?;
                 let evm_address = hd::evm_address_from_secret(&evm_secret)?;
@@ -346,7 +355,7 @@ impl WalletService {
                 })
             })
             .await
-            .map_err(|e| WalletError::other(format!("后台任务失败：{e}")))??;
+            .map_err(|e| WalletError::other(tf("后台任务失败：{}", &[&e.to_string()])))??;
             *inner.wallet.lock() = Some(unlocked);
             Ok(())
         })
@@ -366,6 +375,21 @@ impl WalletService {
     // -----------------------------------------------------------------
     // Settings (sync, non-secret)
     // -----------------------------------------------------------------
+
+    /// Current interface language (defaults to Chinese).
+    pub fn language(&self) -> Lang {
+        Lang::from_setting(self.inner.settings.lock().language.as_deref())
+    }
+
+    /// Switch the interface language, apply it globally and persist it.
+    pub fn set_language(&self, lang: Lang) {
+        i18n::set(lang);
+        {
+            let mut s = self.inner.settings.lock();
+            s.language = Some(lang.code().to_string());
+        }
+        self.schedule_persist_settings();
+    }
 
     pub fn selected_btc_network(&self) -> BtcNetwork {
         self.inner

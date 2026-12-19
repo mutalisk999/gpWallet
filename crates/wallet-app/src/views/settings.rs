@@ -5,6 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use wallet_core::evm::chainlist::ProbedRpc;
 use wallet_core::evm::EvmChain;
+use wallet_core::i18n::{self, t, tf, Lang};
 use wallet_core::WalletError;
 
 use crate::app::WalletApp;
@@ -50,7 +51,7 @@ impl WalletApp {
         cx.spawn(async move |this, cx| {
             let result = task
                 .await
-                .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
+                .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
             let _ = this.update(cx, |this, cx| {
                 if this.rpc_seq != seq {
                     return;
@@ -63,7 +64,7 @@ impl WalletApp {
                         this.rpc_err = None;
                         this.rpc_info = Some(this.service.evm_rpc_info(this.settings_chain));
                         this.notify_toast(
-                            format!("测速完成，已选择最优节点：{}", short_addr(&best)),
+                            tf("测速完成，已选择最优节点：{}", &[&short_addr(&best)]),
                             false,
                             cx,
                         );
@@ -88,7 +89,7 @@ impl WalletApp {
             .trim()
             .to_string();
         if url.is_empty() {
-            self.rpc_err = Some("请输入 RPC 地址（以 https:// 开头）".into());
+            self.rpc_err = Some(t("请输入 RPC 地址（以 https:// 开头）").into());
             cx.notify();
             return;
         }
@@ -102,7 +103,7 @@ impl WalletApp {
         cx.spawn(async move |this, cx| {
             let result = task
                 .await
-                .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
+                .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
             let _ = this.update(cx, |this, cx| {
                 if this.rpc_seq != seq {
                     return;
@@ -113,7 +114,7 @@ impl WalletApp {
                         this.rpc_probes = None;
                         this.rpc_err = None;
                         this.rpc_info = Some(this.service.evm_rpc_info(this.settings_chain));
-                        this.notify_toast("自定义 RPC 已验证并启用", false, cx);
+                        this.notify_toast(t("自定义 RPC 已验证并启用"), false, cx);
                         if this.evm_chain == chain {
                             this.refresh_evm(cx);
                         }
@@ -137,7 +138,7 @@ impl WalletApp {
         self.rpc_probes = None;
         self.rpc_err = None;
         self.rpc_info = Some(self.service.evm_rpc_info(chain));
-        self.notify_toast("已恢复自动选择 RPC 节点", false, cx);
+        self.notify_toast(t("已恢复自动选择 RPC 节点"), false, cx);
         if self.evm_chain == chain {
             self.refresh_evm(cx);
         }
@@ -166,7 +167,7 @@ impl WalletApp {
             EvmChain::ALL.into_iter().enumerate().map(|(i, c)| {
                 chip(
                     SharedString::from(format!("settings-chain-{i}")),
-                    c.label(),
+                    t(c.label()),
                     chain == c,
                     if c.is_testnet() {
                         theme::GREEN
@@ -189,26 +190,26 @@ impl WalletApp {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(card_title("RPC 节点"))
+                    .child(card_title(t("RPC 节点")))
                     .child(badge(
                         format!("Chain ID {}", chain.chain_id()),
                         theme::CARD_HOVER,
                         theme::TEXT_DIM,
                     ))
                     .child(if custom_active {
-                        badge("自定义覆盖", theme::WARN_SOFT, theme::WARN_TEXT)
+                        badge(t("自定义覆盖"), theme::WARN_SOFT, theme::WARN_TEXT)
                     } else {
-                        badge("自动选择", theme::ACCENT_SOFT, theme::ACCENT_TEXT)
+                        badge(t("自动选择"), theme::ACCENT_SOFT, theme::ACCENT_TEXT)
                     }),
             )
-            .child(muted(format!(
+            .child(muted(tf(
                 "节点候选来自 chainlist.org，仅保留 HTTPS 地址，通过 eth_chainId 精确校验后才能使用，并按延迟排序。当前网络：{}。",
-                chain.label()
+                &[t(chain.label())],
             )))
             .child(
                 surface_box()
-                    .child(faint("当前使用的 RPC"))
-                    .child(mono(info.current_url.as_deref().unwrap_or("尚未选择")))
+                    .child(faint(t("当前使用的 RPC")))
+                    .child(mono(info.current_url.as_deref().unwrap_or(t("尚未选择"))))
                     .child(
                         div()
                             .flex()
@@ -217,7 +218,7 @@ impl WalletApp {
                             .child(
                                 small_button(
                                     "rpc-reprobe",
-                                    if busy { "测速中…" } else { "重新拉取 chainlist 并测速" },
+                                    if busy { t("测速中…") } else { t("重新拉取 chainlist 并测速") },
                                     !busy,
                                 )
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -226,7 +227,7 @@ impl WalletApp {
                             )
                             .when(custom_active, |d| {
                                 d.child(
-                                    small_button("rpc-clear-custom", "恢复自动选择", !busy)
+                                    small_button("rpc-clear-custom", t("恢复自动选择"), !busy)
                                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                             this.settings_clear_custom(cx)
                                         })),
@@ -234,10 +235,10 @@ impl WalletApp {
                             }),
                     ),
             )
-            .child(section_title("自定义 RPC"))
-            .child(faint(format!(
+            .child(section_title(t("自定义 RPC")))
+            .child(faint(tf(
                 "必须是 https:// 地址（本地测试允许 http://localhost），且节点实际 chainId 必须等于 {}。",
-                chain.chain_id()
+                &[&chain.chain_id().to_string()],
             )))
             .child(
                 div()
@@ -249,7 +250,7 @@ impl WalletApp {
                     .child(
                         small_button(
                             "rpc-set-custom",
-                            if busy { "验证中…" } else { "验证并使用" },
+                            if busy { t("验证中…") } else { t("验证并使用") },
                             !busy,
                         )
                         .h(px(34.))
@@ -261,11 +262,11 @@ impl WalletApp {
             .when_some(self.rpc_err.as_deref(), |d, e| d.child(error_box(e)));
 
         // Candidate list / probe results
-        rpc_card = rpc_card.child(section_title("候选节点与延迟"));
+        rpc_card = rpc_card.child(section_title(t("候选节点与延迟")));
         match probes {
             Some(list) => {
                 if list.is_empty() {
-                    rpc_card = rpc_card.child(faint("没有通过 chainId 校验的节点。"));
+                    rpc_card = rpc_card.child(faint(t("没有通过 chainId 校验的节点。")));
                 } else {
                     let rows: Vec<AnyElement> = list
                         .iter()
@@ -304,7 +305,7 @@ impl WalletApp {
                                         .items_center()
                                         .gap_2()
                                         .when(is_current, |d| {
-                                            d.child(badge("当前", theme::ACCENT, theme::WHITE))
+                                            d.child(badge(t("当前"), theme::ACCENT, theme::WHITE))
                                         })
                                         .child(faint(format!("{} ms", p.latency_ms))),
                                 )
@@ -334,14 +335,15 @@ impl WalletApp {
                             .child(faint(format!("{:02}", i + 1)))
                             .child(mono_dim(url.clone()).min_w(px(0.)).flex_1())
                             .when(is_current, |d| {
-                                d.child(badge("当前", theme::ACCENT, theme::WHITE))
+                                d.child(badge(t("当前"), theme::ACCENT, theme::WHITE))
                             })
                             .into_any_element()
                     }),
                 ));
                 if info.candidates.is_empty() {
-                    rpc_card =
-                        rpc_card.child(faint("尚无候选节点，点击「重新拉取 chainlist 并测速」。"));
+                    rpc_card = rpc_card.child(faint(t(
+                        "尚无候选节点，点击「重新拉取 chainlist 并测速」。",
+                    )));
                 }
             }
         }
@@ -349,19 +351,19 @@ impl WalletApp {
         // ---- Custom tokens card ----
         let custom_tokens = self.service.custom_tokens(chain);
         let mut token_card = card()
-            .child(card_title("自定义 ERC-20 代币"))
-            .child(muted(format!(
+            .child(card_title(t("自定义 ERC-20 代币")))
+            .child(muted(tf(
             "管理 {} 中手动导入的代币。内置代币（如 USDT/USDC）无需添加，可在 EVM 面板的「添加代币」中导入新的合约。",
-            chain.short_label()
+            &[t(chain.short_label())],
         )));
         if custom_tokens.is_empty() {
-            token_card = token_card.child(faint("当前网络暂无自定义代币。"));
+            token_card = token_card.child(faint(t("当前网络暂无自定义代币。")));
         } else {
             let rows: Vec<AnyElement> = custom_tokens
                 .into_iter()
                 .enumerate()
-                .map(|(i, t)| {
-                    let addr = t.address.clone();
+                .map(|(i, tok)| {
+                    let addr = tok.address.clone();
                     let ch = chain;
                     div()
                         .flex()
@@ -389,20 +391,20 @@ impl WalletApp {
                                         .child(
                                             div()
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .child(t.symbol.clone()),
+                                                .child(tok.symbol.clone()),
                                         )
                                         .child(badge(
-                                            format!("decimals {}", t.decimals),
+                                            format!("decimals {}", tok.decimals),
                                             theme::CARD_HOVER,
                                             theme::TEXT_DIM,
                                         )),
                                 )
-                                .child(mono_dim(t.address.clone())),
+                                .child(mono_dim(tok.address.clone())),
                         )
                         .child(
                             small_button(
                                 SharedString::from(format!("token-remove-{i}")),
-                                "移除",
+                                t("移除"),
                                 true,
                             )
                             .on_click(cx.listener(
@@ -420,28 +422,66 @@ impl WalletApp {
         // ---- About / data card ----
         let data_dir = self.service.data_dir().display().to_string();
         let about_card = card()
-            .child(card_title("数据与安全"))
+            .child(card_title(t("数据与安全")))
             .child(
                 surface_box()
-                    .child(kv("数据目录", data_dir))
+                    .child(kv(t("数据目录"), data_dir))
                     .child(kv(
-                        "加密方式",
-                        "助记词与 passphrase 使用 Argon2id (64 MiB, t=3) 派生密钥，AES-256-GCM 加密后保存为 keystore.json；密码不落盘。".into(),
+                        t("加密方式"),
+                        t("助记词与 passphrase 使用 Argon2id (64 MiB, t=3) 派生密钥，AES-256-GCM 加密后保存为 keystore.json；密码不落盘。").to_string(),
                     ))
                     .child(kv(
-                        "本地记录",
-                        "settings.json 保存网络选择、RPC 配置与自定义代币；history.json 仅保存本机发起的发送记录。均不含私钥或助记词。".into(),
+                        t("本地记录"),
+                        t("settings.json 保存网络选择、RPC 配置与自定义代币；history.json 仅保存本机发起的发送记录。均不含私钥或助记词。").to_string(),
                     ))
-                    .child(kv("BTC 数据来源", "UTXO、推荐费率与广播均通过 mempool.space（主网 / Testnet4）。".into()))
-                    .child(kv("EVM 节点来源", "chainlist.org 的 rpcs.json，每 24 小时自动更新一次。".into()))
-                    .child(kv("版本", "GPWallet 0.1.0".into())),
+                    .child(kv(t("BTC 数据来源"), t("UTXO、推荐费率与广播均通过 mempool.space（主网 / Testnet4）。").to_string()))
+                    .child(kv(t("EVM 节点来源"), t("chainlist.org 的 rpcs.json，每 24 小时自动更新一次。").to_string()))
+                    .child(kv(t("版本"), "GPWallet 0.1.0".into())),
+            );
+
+        let current_lang = i18n::current();
+        let lang_card = card()
+            .child(card_title(t("语言")))
+            .child(muted(t("界面语言")))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .child(
+                        chip(
+                            "settings-lang-zh",
+                            Lang::Zh.native_name(),
+                            current_lang == Lang::Zh,
+                            theme::ACCENT,
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| {
+                                this.set_language(Lang::Zh, window, cx)
+                            },
+                        )),
+                    )
+                    .child(
+                        chip(
+                            "settings-lang-en",
+                            Lang::En.native_name(),
+                            current_lang == Lang::En,
+                            theme::ACCENT,
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| {
+                                this.set_language(Lang::En, window, cx)
+                            },
+                        )),
+                    ),
             );
 
         div()
             .flex()
             .flex_col()
             .gap_4()
-            .child(page_header("设置", chain_row))
+            .child(page_header(t("设置"), chain_row))
+            .child(lang_card)
             .child(rpc_card)
             .child(token_card)
             .child(about_card)

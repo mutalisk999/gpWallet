@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::error::{Result, WalletError};
+use crate::i18n::tf;
 
 /// The four single-signature BTC address formats supported by the wallet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -88,7 +89,8 @@ fn btc_path(
         kind.purpose(),
         coin_type(network)
     );
-    DerivationPath::from_str(&path).map_err(|e| WalletError::other(format!("派生路径错误：{e}")))
+    DerivationPath::from_str(&path)
+        .map_err(|e| WalletError::other(tf("派生路径错误：{}", &[&e.to_string()])))
 }
 
 /// Master key fingerprint for PSBT `bip32_derivation` / `tap_key_origins` metadata.
@@ -98,7 +100,7 @@ pub fn btc_master_fingerprint(
 ) -> Result<bitcoin::bip32::Fingerprint> {
     let secp = Secp256k1::new();
     let master = Xpriv::new_master(network, seed)
-        .map_err(|e| WalletError::other(format!("主密钥派生失败：{e}")))?;
+        .map_err(|e| WalletError::other(tf("主密钥派生失败：{}", &[&e.to_string()])))?;
     Ok(master.fingerprint(&secp))
 }
 
@@ -123,10 +125,10 @@ pub fn derive_secret_for_path(
 ) -> Result<Zeroizing<[u8; 32]>> {
     let secp = Secp256k1::new();
     let master = Xpriv::new_master(network, seed)
-        .map_err(|e| WalletError::other(format!("主密钥派生失败：{e}")))?;
+        .map_err(|e| WalletError::other(tf("主密钥派生失败：{}", &[&e.to_string()])))?;
     let child = master
         .derive_priv(&secp, path)
-        .map_err(|e| WalletError::other(format!("子密钥派生失败：{e}")))?;
+        .map_err(|e| WalletError::other(tf("子密钥派生失败：{}", &[&e.to_string()])))?;
     secret_from_xpriv(&child)
 }
 
@@ -139,11 +141,11 @@ fn derive_child_xpriv(
 ) -> Result<Xpriv> {
     let secp = Secp256k1::new();
     let master = Xpriv::new_master(network, seed)
-        .map_err(|e| WalletError::other(format!("主密钥派生失败：{e}")))?;
+        .map_err(|e| WalletError::other(tf("主密钥派生失败：{}", &[&e.to_string()])))?;
     let path = btc_path(network, kind, change, index)?;
     master
         .derive_priv(&secp, &path)
-        .map_err(|e| WalletError::other(format!("子密钥派生失败：{e}")))
+        .map_err(|e| WalletError::other(tf("子密钥派生失败：{}", &[&e.to_string()])))
 }
 
 fn secret_from_xpriv(xpriv: &Xpriv) -> Result<Zeroizing<[u8; 32]>> {
@@ -212,12 +214,12 @@ pub fn secret_key_from_bytes(bytes: &[u8; 32]) -> Result<SecretKey> {
 fn evm_child_xpriv(seed: &[u8; 64]) -> Result<Xpriv> {
     let secp = Secp256k1::new();
     let master = Xpriv::new_master(Network::Bitcoin, seed)
-        .map_err(|e| WalletError::other(format!("主密钥派生失败：{e}")))?;
+        .map_err(|e| WalletError::other(tf("主密钥派生失败：{}", &[&e.to_string()])))?;
     let path = DerivationPath::from_str("m/44'/60'/0'/0/0")
-        .map_err(|e| WalletError::other(format!("派生路径错误：{e}")))?;
+        .map_err(|e| WalletError::other(tf("派生路径错误：{}", &[&e.to_string()])))?;
     master
         .derive_priv(&secp, &path)
-        .map_err(|e| WalletError::other(format!("子密钥派生失败：{e}")))
+        .map_err(|e| WalletError::other(tf("子密钥派生失败：{}", &[&e.to_string()])))
 }
 
 /// EVM private key (32 bytes) at `m/44'/60'/0'/0/0`, shared by all EVM chains.

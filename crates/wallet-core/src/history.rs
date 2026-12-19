@@ -70,6 +70,7 @@ pub struct SendRecord {
     pub created_at: u64,
     pub status: TxStatus,
     pub confirmations: u32,
+    /// Untranslated Chinese i18n key (or legacy free text); translated at render time.
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]

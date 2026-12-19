@@ -13,6 +13,7 @@ use crate::evm::tokens::{
 use crate::evm::tx::{gas_with_buffer, sign_transaction, FeeQuote};
 use crate::evm::EvmChain;
 use crate::history::{evm_net_key, ChainKind, SendRecord, TxStatus};
+use crate::i18n::{t, tf};
 use crate::service::{Task, WalletService};
 
 const CHAINLIST_TTL_SECS: u64 = 24 * 3600;
@@ -196,7 +197,7 @@ impl WalletService {
         if self.chainlist_is_stale() {
             // Best-effort: failures fall back to cached data / hardcoded RPCs.
             if let Err(e) = self.refresh_chainlist_cache().await {
-                eprintln!("刷新 chainlist 缓存失败：{e}");
+                eprintln!("{}", tf("刷新 chainlist 缓存失败：{}", &[&e.to_string()]));
             }
         }
     }
@@ -237,8 +238,9 @@ impl WalletService {
         if let Some(url) = custom {
             let rpc = EvmRpc::new(chain, &url)?;
             rpc.verify_chain_id().await.map_err(|e| {
-                WalletError::Network(format!(
-                    "自定义 RPC 不可用：{e}。请在设置中更换或恢复自动选择"
+                WalletError::Network(tf(
+                    "自定义 RPC 不可用：{}。请在设置中更换或恢复自动选择",
+                    &[&e.to_string()],
                 ))
             })?;
             return Ok(rpc);
@@ -255,9 +257,9 @@ impl WalletService {
 
         let ranked = self.rank_candidates(chain).await?;
         let best = ranked.into_iter().next().ok_or_else(|| {
-            WalletError::Unavailable(format!(
+            WalletError::Unavailable(tf(
                 "{}：没有可用的 RPC 节点，请检查网络或在设置中手动填写 RPC",
-                chain.short_label()
+                &[t(chain.short_label())],
             ))
         })?;
         {
@@ -294,9 +296,9 @@ impl WalletService {
             svc.refresh_chainlist_cache().await?;
             let ranked = svc.rank_candidates(chain).await?;
             if ranked.is_empty() {
-                return Err(WalletError::Unavailable(format!(
+                return Err(WalletError::Unavailable(tf(
                     "{}：所有候选 RPC 均不可用",
-                    chain.short_label()
+                    &[t(chain.short_label())],
                 )));
             }
             {
@@ -337,7 +339,7 @@ impl WalletService {
         self.spawn_task(async move {
             let (_, address_str) = svc.evm_secret_snapshot()?;
             let owner = Address::from_str(&address_str)
-                .map_err(|_| WalletError::InvalidData("EVM 地址无效".into()))?;
+                .map_err(|_| WalletError::InvalidData(t("EVM 地址无效").into()))?;
             let rpc = svc.resolve_evm_rpc(chain).await?;
             let tokens = {
                 let custom = svc.inner.settings.lock().custom_tokens.clone();
@@ -430,16 +432,19 @@ impl WalletService {
                     .iter()
                     .any(|t| t.address.eq_ignore_ascii_case(&checksummed));
                 if exists {
-                    return Err(WalletError::InvalidData("该代币已在当前网络列表中".into()));
+                    return Err(WalletError::InvalidData(
+                        t("该代币已在当前网络列表中").into(),
+                    ));
                 }
                 if s.custom_token_count(chain) >= MAX_CUSTOM_TOKENS_PER_CHAIN {
-                    return Err(WalletError::InvalidData(format!(
-                        "自定义代币数量已达上限（每个网络最多 {MAX_CUSTOM_TOKENS_PER_CHAIN} 个）"
+                    return Err(WalletError::InvalidData(tf(
+                        "自定义代币数量已达上限（每个网络最多 {} 个）",
+                        &[&MAX_CUSTOM_TOKENS_PER_CHAIN.to_string()],
                     )));
                 }
             }
             let token_addr = Address::from_str(&checksummed)
-                .map_err(|_| WalletError::InvalidAddress("合约地址无效".into()))?;
+                .map_err(|_| WalletError::InvalidAddress(t("合约地址无效").into()))?;
             let rpc = svc.resolve_evm_rpc(chain).await?;
             let meta = rpc.fetch_token_metadata(token_addr).await?;
             let symbol = match meta.symbol {
@@ -449,7 +454,7 @@ impl WalletService {
                     .and_then(|s| sanitize_token_text(s, 16))
                     .ok_or_else(|| {
                         WalletError::InvalidData(
-                            "无法读取代币 symbol()，请手动填写代币符号后重试".into(),
+                            t("无法读取代币 symbol()，请手动填写代币符号后重试").into(),
                         )
                     })?,
             };
@@ -463,12 +468,15 @@ impl WalletService {
             {
                 let mut s = svc.inner.settings.lock();
                 if s.custom_token_count(chain) >= MAX_CUSTOM_TOKENS_PER_CHAIN {
-                    return Err(WalletError::InvalidData(format!(
-                        "自定义代币数量已达上限（每个网络最多 {MAX_CUSTOM_TOKENS_PER_CHAIN} 个）"
+                    return Err(WalletError::InvalidData(tf(
+                        "自定义代币数量已达上限（每个网络最多 {} 个）",
+                        &[&MAX_CUSTOM_TOKENS_PER_CHAIN.to_string()],
                     )));
                 }
                 if !s.add_custom_token(info.clone()) {
-                    return Err(WalletError::InvalidData("该代币已在当前网络列表中".into()));
+                    return Err(WalletError::InvalidData(
+                        t("该代币已在当前网络列表中").into(),
+                    ));
                 }
             }
             svc.persist_settings_serialized().await?;
@@ -500,13 +508,15 @@ impl WalletService {
             )),
             AssetKind::Erc20 { address } => {
                 let addr = Address::from_str(address.trim())
-                    .map_err(|_| WalletError::InvalidAddress("代币合约地址无效".into()))?;
+                    .map_err(|_| WalletError::InvalidAddress(t("代币合约地址无效").into()))?;
                 let custom = self.inner.settings.lock().custom_tokens.clone();
                 let tokens = tokens_for_chain(chain, &custom);
                 let token = tokens
                     .iter()
                     .find(|t| t.address.eq_ignore_ascii_case(&addr.to_checksum(None)))
-                    .ok_or_else(|| WalletError::InvalidData("未知代币，请先刷新代币列表".into()))?;
+                    .ok_or_else(|| {
+                        WalletError::InvalidData(t("未知代币，请先刷新代币列表").into())
+                    })?;
                 Ok((token.symbol.clone(), token.decimals, Some(addr)))
             }
         }
@@ -545,16 +555,16 @@ impl WalletService {
         self.spawn_task(async move {
             let (_, address_str) = svc.evm_secret_snapshot()?;
             let from = Address::from_str(&address_str)
-                .map_err(|_| WalletError::InvalidData("EVM 地址无效".into()))?;
+                .map_err(|_| WalletError::InvalidData(t("EVM 地址无效").into()))?;
             let recipient = Address::from_str(to.trim())
-                .map_err(|_| WalletError::InvalidAddress("收款地址格式无效".into()))?;
+                .map_err(|_| WalletError::InvalidAddress(t("收款地址格式无效").into()))?;
             if recipient == Address::ZERO {
-                return Err(WalletError::InvalidAddress("不能向零地址转账".into()));
+                return Err(WalletError::InvalidAddress(t("不能向零地址转账").into()));
             }
             let (symbol, decimals, token_addr) = svc.resolve_asset(chain, &asset)?;
             let amount_units = parse_units(&amount_input, decimals)?;
             if amount_units == U256::ZERO {
-                return Err(WalletError::InvalidAmount("金额必须大于 0".into()));
+                return Err(WalletError::InvalidAmount(t("金额必须大于 0").into()));
             }
 
             let rpc = svc.resolve_evm_rpc(chain).await?;
@@ -563,10 +573,9 @@ impl WalletService {
             let (tx_to, value, data) = if let Some(token) = token_addr {
                 let token_balance = rpc.erc20_balance(token, from).await?;
                 if token_balance < amount_units {
-                    return Err(WalletError::InsufficientFunds(format!(
+                    return Err(WalletError::InsufficientFunds(tf(
                         "{} 余额不足（可用 {}）",
-                        symbol,
-                        format_units(token_balance, decimals)
+                        &[&symbol, &format_units(token_balance, decimals)],
                     )));
                 }
                 (token, U256::ZERO, encode_transfer(recipient, amount_units))
@@ -581,13 +590,15 @@ impl WalletService {
             let max_total_fee = fee.max_total_fee(gas_limit);
             let need_native = value.saturating_add(max_total_fee);
             if native_balance < need_native {
-                return Err(WalletError::InsufficientFunds(format!(
+                return Err(WalletError::InsufficientFunds(tf(
                     "{} 余额不足以支付金额和手续费上限（需要约 {} {}，可用 {} {}）",
-                    chain.native_symbol(),
-                    format_units(need_native, chain.native_decimals()),
-                    chain.native_symbol(),
-                    format_units(native_balance, chain.native_decimals()),
-                    chain.native_symbol()
+                    &[
+                        chain.native_symbol(),
+                        &format_units(need_native, chain.native_decimals()),
+                        chain.native_symbol(),
+                        &format_units(native_balance, chain.native_decimals()),
+                        chain.native_symbol(),
+                    ],
                 )));
             }
 
@@ -625,7 +636,7 @@ impl WalletService {
         self.spawn_task(async move {
             let (_, address_str) = svc.evm_secret_snapshot()?;
             let owner = Address::from_str(&address_str)
-                .map_err(|_| WalletError::InvalidData("EVM 地址无效".into()))?;
+                .map_err(|_| WalletError::InvalidData(t("EVM 地址无效").into()))?;
             let (_, decimals, token_addr) = svc.resolve_asset(chain, &asset)?;
             let rpc = svc.resolve_evm_rpc(chain).await?;
             if let Some(token) = token_addr {
@@ -656,7 +667,7 @@ impl WalletService {
     async fn evm_prepare_inner(&self, draft: EvmDraft) -> Result<EvmPrepared> {
         let (secret, address_str) = self.evm_secret_snapshot()?;
         let from = Address::from_str(&address_str)
-            .map_err(|_| WalletError::InvalidData("EVM 地址无效".into()))?;
+            .map_err(|_| WalletError::InvalidData(t("EVM 地址无效").into()))?;
 
         let rpc = EvmRpc::new(draft.chain, &draft.rpc_url)?;
         rpc.verify_chain_id().await?;

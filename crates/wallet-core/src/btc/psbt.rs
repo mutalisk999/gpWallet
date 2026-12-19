@@ -12,6 +12,7 @@ use bitcoin::{
 use crate::btc::coin_select::Utxo;
 use crate::error::{Result, WalletError};
 use crate::hd::{self, BtcAddressType, DerivedBtcAddress};
+use crate::i18n::{t, tf};
 
 /// One input to be signed.
 pub struct SpendInput<'a> {
@@ -54,16 +55,16 @@ pub fn build_signed_tx(
     seed: &[u8; 64],
 ) -> Result<SignedSpend> {
     if spend.inputs.is_empty() {
-        return Err(WalletError::InvalidData("没有可花费的 UTXO".into()));
+        return Err(WalletError::InvalidData(t("没有可花费的 UTXO").into()));
     }
     if spend.amount == 0 {
-        return Err(WalletError::InvalidAmount("金额必须大于 0".into()));
+        return Err(WalletError::InvalidAmount(t("金额必须大于 0").into()));
     }
     let kind = spend.inputs[0].derived.kind;
     for input in &spend.inputs {
         if input.derived.kind != kind {
             return Err(WalletError::InvalidData(
-                "选中的 UTXO 地址类型不一致".into(),
+                t("选中的 UTXO 地址类型不一致").into(),
             ));
         }
     }
@@ -89,7 +90,7 @@ pub fn build_signed_tx(
     for input in &spend.inputs {
         let outpoint = input.utxo.outpoint()?;
         if !seen.insert(outpoint) {
-            return Err(WalletError::InvalidData("选中的 UTXO 存在重复".into()));
+            return Err(WalletError::InvalidData(t("选中的 UTXO 存在重复").into()));
         }
         tx_inputs.push(TxIn {
             previous_output: outpoint,
@@ -107,7 +108,7 @@ pub fn build_signed_tx(
     };
 
     let mut psbt = Psbt::from_unsigned_tx(tx)
-        .map_err(|e| WalletError::InvalidData(format!("构建 PSBT 失败：{e}")))?;
+        .map_err(|e| WalletError::InvalidData(tf("构建 PSBT 失败：{}", &[&e.to_string()])))?;
 
     for (i, input) in spend.inputs.iter().enumerate() {
         let psbt_in = &mut psbt.inputs[i];
@@ -122,9 +123,9 @@ pub fn build_signed_tx(
                 let prev = input
                     .prev_tx
                     .clone()
-                    .ok_or_else(|| WalletError::InvalidData("P2PKH 输入缺少前序交易".into()))?;
+                    .ok_or_else(|| WalletError::InvalidData(t("P2PKH 输入缺少前序交易").into()))?;
                 if prev.compute_txid().to_string() != input.utxo.txid {
-                    return Err(WalletError::InvalidData("前序交易与 UTXO 不匹配".into()));
+                    return Err(WalletError::InvalidData(t("前序交易与 UTXO 不匹配").into()));
                 }
                 psbt_in.non_witness_utxo = Some(prev);
                 let pk = SecpPublicKey::from_slice(&input.derived.pubkey)
@@ -135,7 +136,7 @@ pub fn build_signed_tx(
             }
             BtcAddressType::P2shP2wpkh => {
                 let redeem = input.derived.redeem_script.clone().ok_or_else(|| {
-                    WalletError::InvalidData("P2SH-P2WPKH 缺少 redeem script".into())
+                    WalletError::InvalidData(t("P2SH-P2WPKH 缺少 redeem script").into())
                 })?;
                 psbt_in.redeem_script = Some(ScriptBuf::from_bytes(redeem));
                 let pk = SecpPublicKey::from_slice(&input.derived.pubkey)
@@ -176,7 +177,7 @@ pub fn build_signed_tx(
             keys.insert(xonly, PrivateKey::new(sk, network));
         }
         psbt.sign(&keys, &secp).map_err(|(_, errors)| {
-            WalletError::other(format!("签名失败（{} 个输入）", errors.len()))
+            WalletError::other(tf("签名失败（{} 个输入）", &[&errors.len().to_string()]))
         })?;
     } else {
         let mut keys: BTreeMap<PublicKey, PrivateKey> = BTreeMap::new();
@@ -187,7 +188,7 @@ pub fn build_signed_tx(
             keys.insert(pk, PrivateKey::new(sk, network));
         }
         psbt.sign(&keys, &secp).map_err(|(_, errors)| {
-            WalletError::other(format!("签名失败（{} 个输入）", errors.len()))
+            WalletError::other(tf("签名失败（{} 个输入）", &[&errors.len().to_string()]))
         })?;
     }
 
@@ -197,14 +198,14 @@ pub fn build_signed_tx(
         match kind {
             BtcAddressType::P2pkh => {
                 if psbt_in.partial_sigs.len() != 1 {
-                    return Err(WalletError::other("P2PKH 输入缺少唯一签名".to_string()));
+                    return Err(WalletError::other(t("P2PKH 输入缺少唯一签名").to_string()));
                 }
                 let (pk, sig) = psbt_in
                     .partial_sigs
                     .iter()
                     .next()
                     .map(|(k, v)| (*k, *v))
-                    .ok_or_else(|| WalletError::other("P2TR 输入缺少签名".to_string()))?;
+                    .ok_or_else(|| WalletError::other(t("P2TR 输入缺少签名").to_string()))?;
                 let script_sig = Builder::new()
                     .push_slice(push_bytes(sig.to_vec())?)
                     .push_slice(push_bytes(pk.to_bytes())?)
@@ -213,14 +214,14 @@ pub fn build_signed_tx(
             }
             BtcAddressType::P2shP2wpkh | BtcAddressType::P2wpkh => {
                 if psbt_in.partial_sigs.len() != 1 {
-                    return Err(WalletError::other("SegWit 输入缺少唯一签名".to_string()));
+                    return Err(WalletError::other(t("SegWit 输入缺少唯一签名").to_string()));
                 }
                 let (pk, sig) = psbt_in
                     .partial_sigs
                     .iter()
                     .next()
                     .map(|(k, v)| (*k, *v))
-                    .ok_or_else(|| WalletError::other("SegWit 输入缺少签名".to_string()))?;
+                    .ok_or_else(|| WalletError::other(t("SegWit 输入缺少签名").to_string()))?;
                 let mut witness = Witness::new();
                 witness.push(sig.to_vec());
                 witness.push(pk.to_bytes());
@@ -229,7 +230,7 @@ pub fn build_signed_tx(
                     let redeem = psbt_in
                         .redeem_script
                         .clone()
-                        .ok_or_else(|| WalletError::other("缺少 redeem script".to_string()))?;
+                        .ok_or_else(|| WalletError::other(t("缺少 redeem script").to_string()))?;
                     psbt_in.final_script_sig = Some(
                         Builder::new()
                             .push_slice(push_bytes(redeem.as_bytes())?)
@@ -240,7 +241,7 @@ pub fn build_signed_tx(
             BtcAddressType::P2tr => {
                 let sig = psbt_in
                     .tap_key_sig
-                    .ok_or_else(|| WalletError::other("Taproot 输入缺少签名".to_string()))?;
+                    .ok_or_else(|| WalletError::other(t("Taproot 输入缺少签名").to_string()))?;
                 let mut witness = Witness::new();
                 witness.push(sig.to_vec());
                 psbt_in.final_script_witness = Some(witness);
@@ -257,21 +258,21 @@ pub fn build_signed_tx(
         .sum();
     if total_in <= total_out {
         return Err(WalletError::InvalidAmount(
-            "输入金额不足以支付输出与手续费".into(),
+            t("输入金额不足以支付输出与手续费").into(),
         ));
     }
     let expected_fee = total_in - total_out;
 
     let tx = psbt
         .extract_tx()
-        .map_err(|e| WalletError::other(format!("提取已签名交易失败：{e}")))?;
+        .map_err(|e| WalletError::other(tf("提取已签名交易失败：{}", &[&e.to_string()])))?;
 
     if tx
         .input
         .iter()
         .any(|i| i.witness.is_empty() && i.script_sig.is_empty())
     {
-        return Err(WalletError::other("签名结果缺少输入签名"));
+        return Err(WalletError::other(t("签名结果缺少输入签名")));
     }
 
     let txid = tx.compute_txid().to_string();

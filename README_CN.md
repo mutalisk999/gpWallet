@@ -1,6 +1,6 @@
 # GPWallet
 
-使用 Rust + GPUI 开发的本地加密多链桌面钱包（Windows 优先），支持 **Bitcoin** 与 **EVM（ETH / BSC）** 的收款与付款。
+使用 Rust + GPUI 开发的本地加密多链桌面钱包（Windows 优先），支持 **Bitcoin** 与 **EVM（ETH / BSC）** 的收款与付款。界面支持中文（默认）与英文。
 
 [English README](README.md)
 
@@ -20,7 +20,8 @@
   - 原生币 + 内置代币（ETH USDT/USDC、BSC USDT/USDC、Sepolia USDC）+ 自定义 ERC-20 导入（自动读取 `symbol()` / `decimals()`）；
   - EIP-1559 优先，BSC 等场景自动回退 legacy；三档手续费单价（慢 / 标准 / 快，单位 gwei/gas）由当前 RPC 推导（EIP-1559 链取 `eth_feeHistory` 奖励分位，legacy 链基于 `eth_gasPrice`）；本地签名、nonce 串行化、广播后记录 pending。
 - **发送记录**：仅记录本机发起的发送交易（`history.json`），自动刷新 BTC 确认数与 EVM 回执状态。
-- **界面**：中文深色主题，GPUI 0.3（通过 `gpui-kit 1.0.0`）；默认窗口 1220×800，内容超出高度时显示垂直滚动条；Release 构建使用 Windows GUI 子系统，启动不弹出控制台窗口。
+- **界面**：深色主题，GPUI 0.3（通过 `gpui-kit 1.0.0`）；默认窗口 1220×800，内容超出高度时显示垂直滚动条；Release 构建使用 Windows GUI 子系统，启动不弹出控制台窗口。
+- **国际化**：支持中文（默认）与英文界面，可在解锁/欢迎页右上角、顶栏或「设置」页切换语言；选择保存在 `settings.json` 的 `language` 字段中，重启后保持。
 
 ## 构建与运行
 

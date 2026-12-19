@@ -2,6 +2,7 @@ use bitcoin::{OutPoint, Txid};
 
 use crate::error::{Result, WalletError};
 use crate::hd::BtcAddressType;
+use crate::i18n::{t, tf};
 
 /// A spendable BTC UTXO.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,7 +20,7 @@ impl Utxo {
         let txid: Txid = self
             .txid
             .parse()
-            .map_err(|_| WalletError::InvalidData("UTXO 交易 ID 无效".into()))?;
+            .map_err(|_| WalletError::InvalidData(t("UTXO 交易 ID 无效").into()))?;
         Ok(OutPoint {
             txid,
             vout: self.vout,
@@ -115,10 +116,12 @@ pub fn select_coins(
     change_dust: u64,
 ) -> Result<CoinSelection> {
     if amount == 0 {
-        return Err(WalletError::InvalidAmount("金额必须大于 0".into()));
+        return Err(WalletError::InvalidAmount(t("金额必须大于 0").into()));
     }
     if fee_rate_sat_vb == 0 {
-        return Err(WalletError::InvalidAmount("费率必须大于 0 sat/vB".into()));
+        return Err(WalletError::InvalidAmount(
+            t("费率必须大于 0 sat/vB").into(),
+        ));
     }
 
     let mut candidates: Vec<Utxo> = utxos
@@ -173,9 +176,9 @@ pub fn select_coins(
     // Insufficient funds: report what is needed using every confirmed UTXO without change.
     let all_vsize = estimate_vsize(kind, n_inputs_for_error(utxos), &[recipient_script]);
     let needed = amount.saturating_add(fee_for(all_vsize, fee_rate_sat_vb));
-    Err(WalletError::InsufficientFunds(format!(
+    Err(WalletError::InsufficientFunds(tf(
         "已确认余额 {} sat，需要约 {} sat（含手续费）",
-        total_available, needed
+        &[&total_available.to_string(), &needed.to_string()],
     )))
 }
 

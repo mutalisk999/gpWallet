@@ -2,6 +2,7 @@ use bip39::{Language, Mnemonic};
 use zeroize::Zeroizing;
 
 use crate::error::{Result, WalletError};
+use crate::i18n::{t, tf};
 
 /// Supported mnemonic word counts (BIP39 English wordlist only).
 pub const WORD_COUNTS: [usize; 2] = [12, 24];
@@ -12,18 +13,19 @@ pub fn generate(word_count: usize) -> Result<Zeroizing<String>> {
         12 => 128,
         24 => 256,
         _ => {
-            return Err(WalletError::InvalidMnemonic(format!(
-                "仅支持 12 或 24 个单词，收到 {word_count}"
+            return Err(WalletError::InvalidMnemonic(tf(
+                "仅支持 12 或 24 个单词，收到 {}",
+                &[&word_count.to_string()],
             )))
         }
     };
     let phrase = safe_mnemonic::generate_with_strength(strength)
-        .map_err(|e| WalletError::InvalidMnemonic(format!("随机数生成失败：{e}")))?;
+        .map_err(|e| WalletError::InvalidMnemonic(tf("随机数生成失败：{}", &[&e.to_string()])))?;
     // Defensive: make sure what we generated really is a valid BIP39 mnemonic.
     let m = validate(&phrase)?;
     if m.word_count() != word_count {
         return Err(WalletError::InvalidMnemonic(
-            "生成的单词数与请求不符".into(),
+            t("生成的单词数与请求不符").into(),
         ));
     }
     Ok(Zeroizing::new(phrase))
@@ -42,16 +44,17 @@ pub fn normalize(input: &str) -> String {
 pub fn validate(input: &str) -> Result<Mnemonic> {
     let normalized = Zeroizing::new(normalize(input));
     if normalized.is_empty() {
-        return Err(WalletError::InvalidMnemonic("请输入助记词".into()));
+        return Err(WalletError::InvalidMnemonic(t("请输入助记词").into()));
     }
     let words = normalized.split(' ').count();
     if !WORD_COUNTS.contains(&words) {
-        return Err(WalletError::InvalidMnemonic(format!(
-            "单词数量应为 12 或 24，当前为 {words}"
+        return Err(WalletError::InvalidMnemonic(tf(
+            "单词数量应为 12 或 24，当前为 {}",
+            &[&words.to_string()],
         )));
     }
     Mnemonic::parse_in_normalized(Language::English, normalized.as_str())
-        .map_err(|e| WalletError::InvalidMnemonic(format!("校验失败：{e}")))
+        .map_err(|e| WalletError::InvalidMnemonic(tf("校验失败：{}", &[&e.to_string()])))
 }
 
 /// Derive the 64-byte BIP39 seed (PBKDF2-HMAC-SHA512, NFKD normalized).

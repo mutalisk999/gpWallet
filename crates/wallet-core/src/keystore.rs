@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{Result, WalletError};
+use crate::i18n::t as tr;
 
 const KEYSTORE_VERSION: u32 = 1;
 const KDF_ALGORITHM: &str = "argon2id";
@@ -71,7 +72,7 @@ pub struct DecryptedWallet {
 /// Minimum local password policy.
 pub fn validate_password(password: &str) -> Result<()> {
     if password.chars().count() < 8 {
-        return Err(WalletError::InvalidData("密码至少需要 8 个字符".into()));
+        return Err(WalletError::InvalidData(tr("密码至少需要 8 个字符").into()));
     }
     Ok(())
 }
@@ -90,7 +91,7 @@ fn derive_key(
     p: u32,
 ) -> Result<Zeroizing<[u8; KEY_LEN]>> {
     let params = Params::new(m_kib, t, p, Some(KEY_LEN))
-        .map_err(|_| WalletError::InvalidData("密钥派生参数无效".into()))?;
+        .map_err(|_| WalletError::InvalidData(tr("密钥派生参数无效").into()))?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut key = Zeroizing::new([0u8; KEY_LEN]);
     argon
@@ -157,20 +158,20 @@ fn decrypt_payload(file: &KeystoreFile, password: &str) -> Result<DecryptedWalle
         || file.kdf.algorithm != KDF_ALGORITHM
         || file.cipher.algorithm != CIPHER_ALGORITHM
     {
-        return Err(WalletError::InvalidData("不支持的密钥库格式".into()));
+        return Err(WalletError::InvalidData(tr("不支持的密钥库格式").into()));
     }
     if file.kdf.salt.len() > MAX_SALT_LEN * 2
         || file.cipher.nonce.len() != NONCE_LEN * 2
         || file.cipher.ciphertext.len() > MAX_CIPHERTEXT_HEX_LEN
     {
-        return Err(WalletError::InvalidData("密钥库损坏".into()));
+        return Err(WalletError::InvalidData(tr("密钥库损坏").into()));
     }
-    let salt =
-        hex::decode(&file.kdf.salt).map_err(|_| WalletError::InvalidData("密钥库损坏".into()))?;
+    let salt = hex::decode(&file.kdf.salt)
+        .map_err(|_| WalletError::InvalidData(tr("密钥库损坏").into()))?;
     let nonce_bytes = hex::decode(&file.cipher.nonce)
-        .map_err(|_| WalletError::InvalidData("密钥库损坏".into()))?;
+        .map_err(|_| WalletError::InvalidData(tr("密钥库损坏").into()))?;
     let mut ciphertext = hex::decode(&file.cipher.ciphertext)
-        .map_err(|_| WalletError::InvalidData("密钥库损坏".into()))?;
+        .map_err(|_| WalletError::InvalidData(tr("密钥库损坏").into()))?;
     if nonce_bytes.len() != NONCE_LEN
         || !(MIN_SALT_LEN..=MAX_SALT_LEN).contains(&salt.len())
         || !(MIN_M_COST_KIB..=MAX_M_COST_KIB).contains(&file.kdf.m_cost_kib)
@@ -179,7 +180,7 @@ fn decrypt_payload(file: &KeystoreFile, password: &str) -> Result<DecryptedWalle
         || file.kdf.p_cost == 0
         || file.kdf.p_cost > MAX_P_COST
     {
-        return Err(WalletError::InvalidData("密钥库损坏".into()));
+        return Err(WalletError::InvalidData(tr("密钥库损坏").into()));
     }
 
     let key = derive_key(
@@ -193,7 +194,7 @@ fn decrypt_payload(file: &KeystoreFile, password: &str) -> Result<DecryptedWalle
     let nonce_arr: [u8; NONCE_LEN] = nonce_bytes
         .as_slice()
         .try_into()
-        .map_err(|_| WalletError::InvalidData("密钥库损坏".into()))?;
+        .map_err(|_| WalletError::InvalidData(tr("密钥库损坏").into()))?;
     let nonce = Nonce::from(nonce_arr);
     // Any failure here (wrong password or tampered file) is intentionally indistinguishable.
     cipher
@@ -254,8 +255,8 @@ pub fn unlock_keystore(path: &Path, password: &str) -> Result<DecryptedWallet> {
             WalletError::Io(e.to_string())
         }
     })?;
-    let file: KeystoreFile =
-        serde_json::from_slice(&data).map_err(|_| WalletError::InvalidData("密钥库损坏".into()))?;
+    let file: KeystoreFile = serde_json::from_slice(&data)
+        .map_err(|_| WalletError::InvalidData(tr("密钥库损坏").into()))?;
     decrypt_payload(&file, password)
 }
 
@@ -275,7 +276,7 @@ pub fn remove_keystore(path: &Path) -> Result<()> {
 /// Default app data directory (`%APPDATA%\gpwallet\gpWallet` on Windows).
 pub fn default_data_dir() -> Result<PathBuf> {
     let dirs = directories::ProjectDirs::from("com", "gpwallet", "gpWallet")
-        .ok_or_else(|| WalletError::Io("无法确定应用数据目录".into()))?;
+        .ok_or_else(|| WalletError::Io(tr("无法确定应用数据目录").into()))?;
     Ok(dirs.data_dir().to_path_buf())
 }
 

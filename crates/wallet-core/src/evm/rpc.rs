@@ -15,6 +15,7 @@ use crate::evm::tokens::{
     symbol_calldata,
 };
 use crate::evm::tx::{compute_eip1559_fees, FeeQuote};
+use crate::i18n::{t, tf};
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(25);
 
@@ -97,27 +98,27 @@ fn map_rpc_error(e: impl Display) -> WalletError {
     let raw = e.to_string();
     let lower = raw.to_ascii_lowercase();
     if lower.contains("insufficient funds") {
-        WalletError::InsufficientFunds("原生币余额不足以支付金额和手续费".into())
+        WalletError::InsufficientFunds(t("原生币余额不足以支付金额和手续费").into())
     } else if lower.contains("nonce too low") {
-        WalletError::Broadcast("交易 nonce 过低，请刷新余额后重试".into())
+        WalletError::Broadcast(t("交易 nonce 过低，请刷新余额后重试").into())
     } else if lower.contains("already known") {
-        WalletError::Broadcast("该交易已在网络中".into())
+        WalletError::Broadcast(t("该交易已在网络中").into())
     } else if lower.contains("replacement transaction underpriced") {
-        WalletError::Broadcast("存在同 nonce 的待处理交易，暂时无法替换".into())
+        WalletError::Broadcast(t("存在同 nonce 的待处理交易，暂时无法替换").into())
     } else if lower.contains("execution reverted") {
-        WalletError::Broadcast("交易执行被回滚（可能是代币余额不足或合约限制）".into())
+        WalletError::Broadcast(t("交易执行被回滚（可能是代币余额不足或合约限制）").into())
     } else if lower.contains("timeout") || lower.contains("timed out") {
-        WalletError::Network("RPC 请求超时，请稍后重试".into())
+        WalletError::Network(t("RPC 请求超时，请稍后重试").into())
     } else {
         let truncated: String = raw.chars().take(260).collect();
-        WalletError::Network(format!("RPC 错误：{truncated}"))
+        WalletError::Network(tf("RPC 错误：{}", &[&truncated]))
     }
 }
 
 async fn wait<F: std::future::IntoFuture>(fut: F) -> Result<F::Output> {
     tokio::time::timeout(RPC_TIMEOUT, fut.into_future())
         .await
-        .map_err(|_| WalletError::Network("RPC 请求超时，请稍后重试".into()))
+        .map_err(|_| WalletError::Network(t("RPC 请求超时，请稍后重试").into()))
 }
 
 /// EVM JSON-RPC facade bound to one chain and one RPC endpoint.
@@ -140,18 +141,18 @@ pub fn parse_rpc_url(url: &str) -> Result<Url> {
         || trimmed.len() > 300
         || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
     {
-        return Err(WalletError::InvalidData("RPC 地址无效".into()));
+        return Err(WalletError::InvalidData(t("RPC 地址无效").into()));
     }
-    let parsed =
-        Url::parse(trimmed).map_err(|e| WalletError::InvalidData(format!("RPC 地址无效：{e}")))?;
+    let parsed = Url::parse(trimmed)
+        .map_err(|e| WalletError::InvalidData(tf("RPC 地址无效：{}", &[&e.to_string()])))?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(WalletError::InvalidData(
-            "RPC 地址不能包含用户名或密码".into(),
+            t("RPC 地址不能包含用户名或密码").into(),
         ));
     }
     let host = parsed
         .host_str()
-        .ok_or_else(|| WalletError::InvalidData("RPC 地址缺少主机名".into()))?;
+        .ok_or_else(|| WalletError::InvalidData(t("RPC 地址缺少主机名").into()))?;
     let allowed = match parsed.scheme() {
         "https" => true,
         "http" => matches!(host, "localhost" | "127.0.0.1"),
@@ -159,7 +160,7 @@ pub fn parse_rpc_url(url: &str) -> Result<Url> {
     };
     if !allowed {
         return Err(WalletError::InvalidData(
-            "RPC 地址必须以 https:// 开头（本地测试仅允许 http://localhost 或 http://127.0.0.1）"
+            t("RPC 地址必须以 https:// 开头（本地测试仅允许 http://localhost 或 http://127.0.0.1）")
                 .into(),
         ));
     }
@@ -191,9 +192,9 @@ impl EvmRpc {
             .await?
             .map_err(map_rpc_error)?;
         if id != self.chain.chain_id() {
-            return Err(WalletError::Network(format!(
-                "RPC 节点 chainId 不匹配（期望 {}，实际 {id}）",
-                self.chain.chain_id()
+            return Err(WalletError::Network(tf(
+                "RPC 节点 chainId 不匹配（期望 {}，实际 {}）",
+                &[&self.chain.chain_id().to_string(), &id.to_string()],
             )));
         }
         Ok(())
@@ -222,12 +223,13 @@ impl EvmRpc {
             .eth_call(token, decimals_calldata())
             .await
             .map_err(|e| {
-                WalletError::InvalidData(format!(
-                    "无法读取代币 decimals()，请确认这是标准 ERC-20 合约：{e}"
+                WalletError::InvalidData(tf(
+                    "无法读取代币 decimals()，请确认这是标准 ERC-20 合约：{}",
+                    &[&e.to_string()],
                 ))
             })?;
         let decimals = parse_erc20_decimals(&decimals_data).ok_or_else(|| {
-            WalletError::InvalidData("代币 decimals() 返回值无效（仅支持 0–36）".into())
+            WalletError::InvalidData(t("代币 decimals() 返回值无效（仅支持 0–36）").into())
         })?;
         let symbol = match self.eth_call(token, symbol_calldata()).await {
             Ok(data) => parse_erc20_symbol(&data),
@@ -258,10 +260,10 @@ impl EvmRpc {
         wait(self.provider.estimate_gas(tx)).await?.map_err(|e| {
             let msg = e.to_string().to_ascii_lowercase();
             if msg.contains("insufficient funds") {
-                WalletError::InsufficientFunds("原生币余额不足以支付金额和手续费".into())
+                WalletError::InsufficientFunds(t("原生币余额不足以支付金额和手续费").into())
             } else if msg.contains("execution reverted") {
                 WalletError::Other(
-                    "交易预估失败：合约执行被回滚（请检查代币余额与收款地址）".into(),
+                    t("交易预估失败：合约执行被回滚（请检查代币余额与收款地址）").into(),
                 )
             } else {
                 map_rpc_error(e)
@@ -299,7 +301,7 @@ impl EvmRpc {
             .map_err(map_rpc_error)?;
         if gas_price == 0 {
             return Err(WalletError::Unavailable(
-                "RPC 返回的 gasPrice 为 0，请更换节点".into(),
+                t("RPC 返回的 gasPrice 为 0，请更换节点").into(),
             ));
         }
         Ok(FeeQuote::Legacy { gas_price })
@@ -351,7 +353,7 @@ impl EvmRpc {
             .map_err(map_rpc_error)?;
         if gas_price == 0 {
             return Err(WalletError::Unavailable(
-                "RPC 返回的 gasPrice 为 0，请更换节点".into(),
+                t("RPC 返回的 gasPrice 为 0，请更换节点").into(),
             ));
         }
         Ok(legacy_fee_tiers(gas_price))
@@ -385,7 +387,7 @@ impl EvmRpc {
     pub async fn receipt(&self, txid: &str) -> Result<Option<ReceiptInfo>> {
         let hash: B256 = txid
             .parse()
-            .map_err(|_| WalletError::InvalidData("交易 ID 格式无效".into()))?;
+            .map_err(|_| WalletError::InvalidData(t("交易 ID 格式无效").into()))?;
         let receipt = wait(self.provider.get_transaction_receipt(hash))
             .await?
             .map_err(map_rpc_error)?;

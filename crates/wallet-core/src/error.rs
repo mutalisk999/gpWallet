@@ -1,39 +1,50 @@
 use std::fmt;
 
+use crate::i18n::{t, tf};
+
 /// All errors surfaced by the wallet core.
 ///
 /// Errors must never contain key material (mnemonic, passphrase, seed, private key).
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum WalletError {
-    #[error("助记词无效：{0}")]
     InvalidMnemonic(String),
-    #[error("密码错误或密钥文件损坏")]
     InvalidPassword,
-    #[error("尚未创建钱包")]
     KeystoreNotFound,
-    #[error("钱包已锁定")]
     Locked,
-    #[error("数据格式错误：{0}")]
     InvalidData(String),
-    #[error("地址无效：{0}")]
     InvalidAddress(String),
-    #[error("金额无效：{0}")]
     InvalidAmount(String),
-    #[error("余额不足：{0}")]
     InsufficientFunds(String),
-    #[error("网络请求失败：{0}")]
     Network(String),
-    #[error("服务不可用：{0}")]
     Unavailable(String),
-    #[error("交易广播失败：{0}")]
     Broadcast(String),
-    #[error("文件读写失败：{0}")]
     Io(String),
-    #[error("加密操作失败")]
     Crypto,
-    #[error("{0}")]
     Other(String),
 }
+
+impl fmt::Display for WalletError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidMnemonic(detail) => f.write_str(&tf("助记词无效：{}", &[detail])),
+            Self::InvalidPassword => f.write_str(t("密码错误或密钥文件损坏")),
+            Self::KeystoreNotFound => f.write_str(t("尚未创建钱包")),
+            Self::Locked => f.write_str(t("钱包已锁定")),
+            Self::InvalidData(detail) => f.write_str(&tf("数据格式错误：{}", &[detail])),
+            Self::InvalidAddress(detail) => f.write_str(&tf("地址无效：{}", &[detail])),
+            Self::InvalidAmount(detail) => f.write_str(&tf("金额无效：{}", &[detail])),
+            Self::InsufficientFunds(detail) => f.write_str(&tf("余额不足：{}", &[detail])),
+            Self::Network(detail) => f.write_str(&tf("网络请求失败：{}", &[detail])),
+            Self::Unavailable(detail) => f.write_str(&tf("服务不可用：{}", &[detail])),
+            Self::Broadcast(detail) => f.write_str(&tf("交易广播失败：{}", &[detail])),
+            Self::Io(detail) => f.write_str(&tf("文件读写失败：{}", &[detail])),
+            Self::Crypto => f.write_str(t("加密操作失败")),
+            Self::Other(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for WalletError {}
 
 impl WalletError {
     pub fn other(msg: impl fmt::Display) -> Self {
@@ -56,9 +67,9 @@ impl From<serde_json::Error> for WalletError {
 impl From<reqwest::Error> for WalletError {
     fn from(e: reqwest::Error) -> Self {
         if e.is_timeout() {
-            Self::Network("请求超时，请检查网络后重试".into())
+            Self::Network(t("请求超时，请检查网络后重试").into())
         } else if e.is_connect() {
-            Self::Network("无法连接到服务，请检查网络后重试".into())
+            Self::Network(t("无法连接到服务，请检查网络后重试").into())
         } else {
             // Strip the request URL before surfacing the error: custom RPC
             // endpoints often embed API keys in the path or query string, and

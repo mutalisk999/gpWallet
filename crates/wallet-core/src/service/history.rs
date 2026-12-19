@@ -174,6 +174,8 @@ impl WalletService {
                                 txid,
                                 TxStatus::Failed,
                                 confs,
+                                // Store the untranslated i18n key; the UI translates
+                                // at render so persisted records follow language switches.
                                 Some("交易在链上执行失败（status = 0），手续费已消耗".into()),
                                 fee,
                             ));

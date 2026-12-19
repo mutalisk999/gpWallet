@@ -6,6 +6,7 @@ use alloy::signers::local::PrivateKeySigner;
 use alloy::signers::Signer;
 
 use crate::error::{Result, WalletError};
+use crate::i18n::tf;
 
 /// Fee parameters for a transfer. EIP-1559 (type 2) unless the chain falls back to legacy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,7 +97,7 @@ pub fn sign_transaction(
             };
             let sig = signer
                 .sign_transaction_sync(&mut tx)
-                .map_err(|e| WalletError::other(format!("EVM 签名失败：{e}")))?;
+                .map_err(|e| WalletError::other(tf("EVM 签名失败：{}", &[&e.to_string()])))?;
             let signed = tx.into_signed(sig);
             let txid = format!("0x{}", hex::encode(signed.hash().as_slice()));
             let raw = signed.encoded_2718();
@@ -114,7 +115,7 @@ pub fn sign_transaction(
             };
             let sig = signer
                 .sign_transaction_sync(&mut tx)
-                .map_err(|e| WalletError::other(format!("EVM 签名失败：{e}")))?;
+                .map_err(|e| WalletError::other(tf("EVM 签名失败：{}", &[&e.to_string()])))?;
             let signed = tx.into_signed(sig);
             let txid = format!("0x{}", hex::encode(signed.hash().as_slice()));
             let raw = signed.encoded_2718();

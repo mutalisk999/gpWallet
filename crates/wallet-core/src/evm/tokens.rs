@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, WalletError};
 use crate::evm::chains::EvmChain;
+use crate::i18n::{t, tf};
 
 pub const MAX_TOKEN_DECIMALS: u8 = 36;
 
@@ -23,7 +24,7 @@ pub struct TokenInfo {
 impl TokenInfo {
     pub fn address_parsed(&self) -> Result<Address> {
         Address::from_str(self.address.trim())
-            .map_err(|_| WalletError::InvalidAddress("代币合约地址无效".into()))
+            .map_err(|_| WalletError::InvalidAddress(t("代币合约地址无效").into()))
     }
 
     /// Case-insensitive identity key for deduplication.
@@ -114,11 +115,11 @@ pub fn parse_contract_address(input: &str) -> Result<String> {
         .unwrap_or(s);
     if hex_part.len() != 40 || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(WalletError::InvalidAddress(
-            "合约地址应为 0x 开头的 40 位十六进制字符串".into(),
+            t("合约地址应为 0x 开头的 40 位十六进制字符串").into(),
         ));
     }
     let addr =
-        Address::from_str(s).map_err(|_| WalletError::InvalidAddress("合约地址无效".into()))?;
+        Address::from_str(s).map_err(|_| WalletError::InvalidAddress(t("合约地址无效").into()))?;
     Ok(addr.to_checksum(None))
 }
 
@@ -167,7 +168,7 @@ pub fn decimals_calldata() -> Vec<u8> {
 /// Decode the first 32-byte word of an `eth_call` result as U256.
 pub fn decode_u256(data: &[u8]) -> Result<U256> {
     if data.len() < 32 {
-        return Err(WalletError::InvalidData("合约返回值过短".into()));
+        return Err(WalletError::InvalidData(t("合约返回值过短").into()));
     }
     Ok(U256::from_be_slice(&data[..32]))
 }
@@ -242,30 +243,31 @@ pub fn parse_erc20_decimals(data: &[u8]) -> Option<u8> {
 pub fn parse_units(input: &str, decimals: u8) -> Result<U256> {
     let s = input.trim();
     if s.is_empty() {
-        return Err(WalletError::InvalidAmount("请输入金额".into()));
+        return Err(WalletError::InvalidAmount(t("请输入金额").into()));
     }
     if s.starts_with('-') {
-        return Err(WalletError::InvalidAmount("金额不能为负数".into()));
+        return Err(WalletError::InvalidAmount(t("金额不能为负数").into()));
     }
     let s = s.strip_prefix('+').unwrap_or(s);
     if !s.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         return Err(WalletError::InvalidAmount(
-            "金额只能包含数字和小数点".into(),
+            t("金额只能包含数字和小数点").into(),
         ));
     }
     let mut parts = s.split('.');
     let int_part = parts.next().unwrap_or("");
     let frac_part = parts.next().unwrap_or("");
     if parts.next().is_some() {
-        return Err(WalletError::InvalidAmount("金额格式无效".into()));
+        return Err(WalletError::InvalidAmount(t("金额格式无效").into()));
     }
     if int_part.is_empty() && frac_part.is_empty() {
-        return Err(WalletError::InvalidAmount("金额格式无效".into()));
+        return Err(WalletError::InvalidAmount(t("金额格式无效").into()));
     }
     let frac_len = frac_part.len();
     if frac_len > decimals as usize {
-        return Err(WalletError::InvalidAmount(format!(
-            "小数位数不能超过 {decimals} 位"
+        return Err(WalletError::InvalidAmount(tf(
+            "小数位数不能超过 {} 位",
+            &[&decimals.to_string()],
         )));
     }
     let mut combined = String::with_capacity(int_part.len() + decimals as usize);
@@ -279,7 +281,7 @@ pub fn parse_units(input: &str, decimals: u8) -> Result<U256> {
         return Ok(U256::ZERO);
     }
     U256::from_str_radix(trimmed, 10)
-        .map_err(|_| WalletError::InvalidAmount("金额过大，超出可表示范围".into()))
+        .map_err(|_| WalletError::InvalidAmount(t("金额过大，超出可表示范围").into()))
 }
 
 /// Format base units as a decimal string with trailing fractional zeros removed.

@@ -11,6 +11,7 @@ use crate::btc::psbt::{build_signed_tx, SpendInput, UnsignedSpend};
 use crate::error::{Result, WalletError};
 use crate::hd::{self, BtcAddressType, DerivedBtcAddress};
 use crate::history::{btc_net_key, ChainKind, SendRecord, TxStatus};
+use crate::i18n::{t, tf};
 use crate::service::{Task, WalletService};
 
 #[derive(Clone, Debug)]
@@ -86,10 +87,10 @@ pub struct BtcPrepared {
 fn parse_btc_amount(input: &str) -> Result<u64> {
     let v = crate::evm::tokens::parse_units(input, 8)?;
     if v == U256::ZERO {
-        return Err(WalletError::InvalidAmount("金额必须大于 0".into()));
+        return Err(WalletError::InvalidAmount(t("金额必须大于 0").into()));
     }
     v.try_into()
-        .map_err(|_| WalletError::InvalidAmount("金额过大".into()))
+        .map_err(|_| WalletError::InvalidAmount(t("金额过大").into()))
 }
 
 fn derive_pair(
@@ -215,7 +216,7 @@ impl WalletService {
             let seed = svc.seed_snapshot()?;
             if fee_rate == 0 || fee_rate > 100_000 {
                 return Err(WalletError::InvalidAmount(
-                    "费率必须在 1–100000 sat/vB 之间".into(),
+                    t("费率必须在 1–100000 sat/vB 之间").into(),
                 ));
             }
             let amount_sat = parse_btc_amount(&amount_input)?;
@@ -266,7 +267,7 @@ impl WalletService {
             let seed = svc.seed_snapshot()?;
             if fee_rate == 0 || fee_rate > 100_000 {
                 return Err(WalletError::InvalidAmount(
-                    "费率必须在 1–100000 sat/vB 之间".into(),
+                    t("费率必须在 1–100000 sat/vB 之间").into(),
                 ));
             }
             let recipient = parse_address(&to, network)?;
@@ -277,7 +278,7 @@ impl WalletService {
             let total: u64 = utxos.iter().filter(|u| u.confirmed).map(|u| u.value).sum();
             if n == 0 {
                 return Err(WalletError::InsufficientFunds(
-                    "当前地址没有已确认余额".into(),
+                    t("当前地址没有已确认余额").into(),
                 ));
             }
             let recipient_script = recipient.script_pubkey().to_bytes();
@@ -286,7 +287,7 @@ impl WalletService {
             let max = total.saturating_sub(fee);
             if max == 0 {
                 return Err(WalletError::InsufficientFunds(
-                    "已确认余额不足以支付手续费".into(),
+                    t("已确认余额不足以支付手续费").into(),
                 ));
             }
             Ok(crate::evm::tokens::format_units(U256::from(max), 8))
@@ -306,7 +307,7 @@ impl WalletService {
             let kind = draft.kind;
             if draft.fee_rate == 0 || draft.fee_rate > 100_000 || draft.amount_sat == 0 {
                 return Err(WalletError::InvalidAmount(
-                    "交易参数无效，请重新预览".into(),
+                    t("交易参数无效，请重新预览").into(),
                 ));
             }
             let recipient = parse_address(&draft.to, network)?;
@@ -333,7 +334,7 @@ impl WalletService {
                 || sel.inputs.len() != draft.input_count
             {
                 return Err(WalletError::InvalidData(
-                    "UTXO 或手续费已变化，请返回上一步重新预览并确认".into(),
+                    t("UTXO 或手续费已变化，请返回上一步重新预览并确认").into(),
                 ));
             }
 
@@ -350,8 +351,9 @@ impl WalletService {
                 .await;
                 for (txid, res) in fetched {
                     let hex = res?;
-                    let tx: Transaction = deserialize_hex(&hex)
-                        .map_err(|e| WalletError::InvalidData(format!("前序交易解析失败：{e}")))?;
+                    let tx: Transaction = deserialize_hex(&hex).map_err(|e| {
+                        WalletError::InvalidData(tf("前序交易解析失败：{}", &[&e.to_string()]))
+                    })?;
                     prev_txs.insert(txid, tx);
                 }
             }
@@ -425,7 +427,7 @@ impl WalletService {
                 Ok(txid) => {
                     if txid != prepared.txid {
                         return Err(WalletError::Broadcast(
-                            "广播节点返回的交易 ID 与本地计算不一致".into(),
+                            t("广播节点返回的交易 ID 与本地计算不一致").into(),
                         ));
                     }
                 }
@@ -474,10 +476,10 @@ impl WalletService {
             let prepared = svc
                 .btc_prepare_send(draft)
                 .await
-                .map_err(|_| WalletError::other("后台任务已取消"))??;
+                .map_err(|_| WalletError::other(t("后台任务已取消")))??;
             svc.btc_broadcast(prepared)
                 .await
-                .map_err(|_| WalletError::other("后台任务已取消"))?
+                .map_err(|_| WalletError::other(t("后台任务已取消")))?
         })
     }
 }

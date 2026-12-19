@@ -11,6 +11,7 @@ use wallet_core::evm::chainlist::ProbedRpc;
 use wallet_core::evm::EvmChain;
 use wallet_core::hd::BtcAddressType;
 use wallet_core::history::{ChainKind, SendRecord};
+use wallet_core::i18n::{self, t, tf, Lang};
 use wallet_core::service::btc::{
     BtcAccountDto, BtcAddressBalanceDto, BtcDraft, BtcFeesDto, BtcPrepared,
 };
@@ -22,7 +23,7 @@ use wallet_core::WalletError;
 use zeroize::Zeroizing;
 
 use crate::theme;
-use crate::widgets;
+use crate::widgets::{self, chip};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AuthScreen {
@@ -84,7 +85,11 @@ pub(crate) enum SendMode {
 pub(crate) struct SendOutcome {
     pub txid: String,
     pub explorer_url: String,
+    /// `(label, value)` rows. Labels are Chinese i18n keys translated at render
+    /// time so the result card follows a language switch.
     pub lines: Vec<(String, String)>,
+    /// Show the "actual usage depends on on-chain gas" note (EVM sends).
+    pub fee_note: bool,
 }
 
 pub(crate) struct SendState {
@@ -193,18 +198,27 @@ impl WalletApp {
                 .unwrap_or_default()
                 .join("gpwallet-data");
             eprintln!(
-                "无法定位应用数据目录（{platform_error}），改用 {}",
-                local_dir.display()
+                "{}",
+                tf(
+                    "无法定位应用数据目录（{}），改用 {}",
+                    &[
+                        &platform_error.to_string(),
+                        &local_dir.display().to_string()
+                    ]
+                )
             );
             WalletService::with_data_dir(local_dir).unwrap_or_else(|local_error| {
                 let temp_dir = std::env::temp_dir().join("gpwallet-data");
                 eprintln!(
-                    "无法在当前目录初始化数据目录（{local_error}），改用 {}",
-                    temp_dir.display()
+                    "{}",
+                    tf(
+                        "无法在当前目录初始化数据目录（{}），改用 {}",
+                        &[&local_error.to_string(), &temp_dir.display().to_string()]
+                    )
                 );
                 // Last resort: without a core runtime the app cannot function.
                 WalletService::with_data_dir(temp_dir)
-                    .expect("初始化钱包服务失败：无法创建异步运行时")
+                    .unwrap_or_else(|_| panic!("{}", t("初始化钱包服务失败：无法创建异步运行时")))
             })
         });
 
@@ -220,33 +234,33 @@ impl WalletApp {
         };
 
         let passphrase_input = make_input(
-            "可选：BIP39 passphrase（第 25 词），留空则使用标准助记词",
+            t("可选：BIP39 passphrase（第 25 词），留空则使用标准助记词"),
             true,
             cx,
         );
         let confirm_inputs = [
-            make_input("输入单词", false, cx),
-            make_input("输入单词", false, cx),
-            make_input("输入单词", false, cx),
+            make_input(t("输入单词"), false, cx),
+            make_input(t("输入单词"), false, cx),
+            make_input(t("输入单词"), false, cx),
         ];
-        let create_pw_input = make_input("设置本地解锁密码（至少 8 位）", true, cx);
-        let create_pw2_input = make_input("再次输入密码", true, cx);
-        let phrase_input = make_input("输入 12 或 24 个英文助记词，以空格分隔", false, cx);
-        let import_passphrase_input = make_input("可选：BIP39 passphrase（第 25 词）", true, cx);
-        let import_pw_input = make_input("设置本地解锁密码（至少 8 位）", true, cx);
-        let import_pw2_input = make_input("再次输入密码", true, cx);
-        let unlock_pw_input = make_input("输入密码解锁钱包", true, cx);
-        let send_to_input = make_input("收款地址", false, cx);
-        let send_amount_input = make_input("金额", false, cx);
-        let send_fee_input = make_input("自定义费率 (sat/vB)", false, cx);
+        let create_pw_input = make_input(t("设置本地解锁密码（至少 8 位）"), true, cx);
+        let create_pw2_input = make_input(t("再次输入密码"), true, cx);
+        let phrase_input = make_input(t("输入 12 或 24 个英文助记词，以空格分隔"), false, cx);
+        let import_passphrase_input = make_input(t("可选：BIP39 passphrase（第 25 词）"), true, cx);
+        let import_pw_input = make_input(t("设置本地解锁密码（至少 8 位）"), true, cx);
+        let import_pw2_input = make_input(t("再次输入密码"), true, cx);
+        let unlock_pw_input = make_input(t("输入密码解锁钱包"), true, cx);
+        let send_to_input = make_input(t("收款地址"), false, cx);
+        let send_amount_input = make_input(t("金额"), false, cx);
+        let send_fee_input = make_input(t("自定义费率 (sat/vB)"), false, cx);
         let token_address_input =
-            make_input("ERC-20 合约地址（0x 开头的 40 位十六进制）", false, cx);
+            make_input(t("ERC-20 合约地址（0x 开头的 40 位十六进制）"), false, cx);
         let token_symbol_input = make_input(
-            "可选：代币符号（合约 symbol() 不可用时手动填写）",
+            t("可选：代币符号（合约 symbol() 不可用时手动填写）"),
             false,
             cx,
         );
-        let custom_rpc_input = make_input("自定义 RPC 地址（https://...）", false, cx);
+        let custom_rpc_input = make_input(t("自定义 RPC 地址（https://...）"), false, cx);
 
         // Enter submits the active form, matching the unlock screen's behaviour.
         let mut subscriptions = Vec::new();
@@ -413,14 +427,14 @@ impl WalletApp {
 
     pub(crate) fn copy(&mut self, text: &str, label: &str, cx: &mut Context<Self>) {
         widgets::copy_text(cx, text);
-        self.notify_toast(format!("已复制{label}"), false, cx);
+        self.notify_toast(tf("已复制{}", &[label]), false, cx);
     }
 
     /// Copy a secret (mnemonic / passphrase) and clear the clipboard after 30s
     /// if it still holds the same text.
     pub(crate) fn copy_sensitive(&mut self, text: &str, label: &str, cx: &mut Context<Self>) {
         widgets::copy_text(cx, text);
-        self.notify_toast(format!("已复制{label}，30 秒后将自动清空剪贴板"), true, cx);
+        self.notify_toast(tf("已复制{}，30 秒后将自动清空剪贴板", &[label]), true, cx);
         // Keep the expected secret zeroized while the 30s cleanup timer runs.
         let expected = Zeroizing::new(text.to_string());
         cx.spawn(async move |this, cx| {
@@ -439,6 +453,112 @@ impl WalletApp {
             });
         })
         .detach();
+    }
+
+    /// Switch the UI language at runtime, persist it and refresh input placeholders.
+    pub(crate) fn set_language(&mut self, lang: Lang, window: &mut Window, cx: &mut Context<Self>) {
+        if i18n::current() == lang {
+            return;
+        }
+        self.service.set_language(lang);
+        i18n::set(lang);
+        self.update_placeholders(window, cx);
+        // Error strings are translated when created; drop stale ones in the old language.
+        self.auth_error = None;
+        self.notice = None;
+        self.btc_balances_err = None;
+        self.btc_fees_err = None;
+        self.evm_err = None;
+        self.evm_fees_err = None;
+        self.rpc_err = None;
+        if let Some(send) = &mut self.send {
+            send.error = None;
+            // An in-flight operation gets the generic busy label in the new language.
+            send.busy_label.clear();
+        }
+        if let Some(add) = &mut self.add_token {
+            add.error = None;
+        }
+        if let Some(dto) = &mut self.evm_assets {
+            for asset in &mut dto.assets {
+                asset.error = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn update_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholders: Vec<(&Entity<InputState>, &'static str)> = vec![
+            (
+                &self.passphrase_input,
+                t("可选：BIP39 passphrase（第 25 词），留空则使用标准助记词"),
+            ),
+            (&self.confirm_inputs[0], t("输入单词")),
+            (&self.confirm_inputs[1], t("输入单词")),
+            (&self.confirm_inputs[2], t("输入单词")),
+            (&self.create_pw_input, t("设置本地解锁密码（至少 8 位）")),
+            (&self.create_pw2_input, t("再次输入密码")),
+            (
+                &self.phrase_input,
+                t("输入 12 或 24 个英文助记词，以空格分隔"),
+            ),
+            (
+                &self.import_passphrase_input,
+                t("可选：BIP39 passphrase（第 25 词）"),
+            ),
+            (&self.import_pw_input, t("设置本地解锁密码（至少 8 位）")),
+            (&self.import_pw2_input, t("再次输入密码")),
+            (&self.unlock_pw_input, t("输入密码解锁钱包")),
+            (&self.send_to_input, t("收款地址")),
+            (&self.send_amount_input, t("金额")),
+            (&self.send_fee_input, t("自定义费率 (sat/vB)")),
+            (
+                &self.token_address_input,
+                t("ERC-20 合约地址（0x 开头的 40 位十六进制）"),
+            ),
+            (
+                &self.token_symbol_input,
+                t("可选：代币符号（合约 symbol() 不可用时手动填写）"),
+            ),
+            (&self.custom_rpc_input, t("自定义 RPC 地址（https://...）")),
+        ];
+        for (input, text) in placeholders {
+            input.update(cx, |state, cx| state.set_placeholder(text, window, cx));
+        }
+    }
+
+    fn render_lang_switch(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let current = i18n::current();
+        div()
+            .id("lang-switch")
+            .absolute()
+            .top(px(18.))
+            .right(px(18.))
+            .flex()
+            .flex_row()
+            .gap_2()
+            .child(
+                chip(
+                    "lang-zh",
+                    Lang::Zh.native_name(),
+                    current == Lang::Zh,
+                    theme::ACCENT,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.set_language(Lang::Zh, window, cx)
+                })),
+            )
+            .child(
+                chip(
+                    "lang-en",
+                    Lang::En.native_name(),
+                    current == Lang::En,
+                    theme::ACCENT,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.set_language(Lang::En, window, cx)
+                })),
+            )
     }
 
     pub(crate) fn read_input(&self, input: &Entity<InputState>, cx: &App) -> String {
@@ -569,7 +689,7 @@ impl WalletApp {
         cx.spawn(async move |this, cx| {
             let result = task
                 .await
-                .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
+                .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
             let _ = this.update(cx, |this, cx| {
                 if this.btc_seq != seq {
                     return;
@@ -601,7 +721,7 @@ impl WalletApp {
         cx.spawn(async move |this, cx| {
             let result = task
                 .await
-                .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
+                .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
             let _ = this.update(cx, |this, cx| {
                 if this.btc_fees_seq != seq {
                     return;
@@ -632,7 +752,7 @@ impl WalletApp {
         cx.spawn(async move |this, cx| {
             let result = task
                 .await
-                .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
+                .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
             let _ = this.update(cx, |this, cx| {
                 if this.evm_fees_seq != seq || this.evm_chain != chain {
                     return;
@@ -665,7 +785,7 @@ impl WalletApp {
         cx.spawn(async move |this, cx| {
             let result = task
                 .await
-                .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
+                .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
             let _ = this.update(cx, |this, cx| {
                 if this.evm_seq != seq {
                     return;
@@ -697,7 +817,7 @@ impl WalletApp {
         cx.spawn(async move |this, cx| {
             let result = task
                 .await
-                .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
+                .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
             let _ = this.update(cx, |this, cx| {
                 if this.history_seq != seq {
                     return;
@@ -859,6 +979,9 @@ impl Render for WalletApp {
             .text_sm()
             .on_key_down(cx.listener(Self::handle_key_down))
             .child(body);
+        if !self.service.is_unlocked() {
+            root = root.child(self.render_lang_switch(cx));
+        }
         if let Some(notice) = &self.notice {
             root = root.child(self.render_notice(notice));
         }
