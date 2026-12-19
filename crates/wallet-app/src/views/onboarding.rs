@@ -9,7 +9,6 @@ use zeroize::Zeroizing;
 
 use crate::app::{CreateFlow, CreateStep, WalletApp};
 use crate::theme;
-use crate::widgets;
 use crate::widgets::*;
 
 fn screen_shell() -> Stateful<Div> {
@@ -39,26 +38,56 @@ fn heading_row(
         .child(page_title(title))
 }
 
+/// Word cell that shares the row width evenly (4 columns per row).
 fn word_cell(idx: usize, word: &str) -> Div {
     div()
         .flex()
         .flex_row()
         .items_center()
         .gap_2()
-        .w(px(146.))
+        .flex_1()
+        .min_w(px(0.))
         .px(px(10.))
-        .py(px(8.))
+        .py(px(9.))
         .bg(rgb(theme::INPUT_BG))
         .border_1()
         .border_color(rgb(theme::BORDER))
         .rounded(px(8.))
         .child(faint(format!("{:02}", idx + 1)))
-        .child(
+        .child(mono(word.to_string()))
+}
+
+/// Three-step progress indicator shown while creating a wallet.
+fn step_indicator(current: usize) -> Div {
+    let steps = ["1 生成助记词", "2 备份确认", "3 设置密码"];
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .children(steps.into_iter().enumerate().map(|(i, label)| {
+            let (bg, fg, border) = if i == current {
+                (theme::ACCENT_SOFT, theme::ACCENT_TEXT, theme::ACCENT_BORDER)
+            } else if i < current {
+                (theme::GREEN_SOFT, theme::GREEN_TEXT, theme::GREEN_BORDER)
+            } else {
+                (theme::CARD, theme::TEXT_FAINT, theme::BORDER)
+            };
             div()
-                .font_family(theme::MONO_FONT)
-                .text_color(rgb(theme::TEXT))
-                .child(word.to_string()),
-        )
+                .flex()
+                .items_center()
+                .px(px(10.))
+                .py(px(5.))
+                .rounded(px(8.))
+                .bg(rgb(bg))
+                .border_1()
+                .border_color(rgb(border))
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(fg))
+                .child(label)
+                .into_any_element()
+        }))
 }
 
 impl WalletApp {
@@ -99,16 +128,7 @@ impl WalletApp {
         self.import_preview = None;
         self.auth_error = None;
         self.reset_confirm = false;
-        self.clear_input(&self.passphrase_input, window, cx);
-        self.clear_input(&self.phrase_input, window, cx);
-        self.clear_input(&self.import_passphrase_input, window, cx);
-        self.clear_input(&self.create_pw_input, window, cx);
-        self.clear_input(&self.create_pw2_input, window, cx);
-        self.clear_input(&self.import_pw_input, window, cx);
-        self.clear_input(&self.import_pw2_input, window, cx);
-        for input in &self.confirm_inputs {
-            self.clear_input(input, window, cx);
-        }
+        self.clear_auth_inputs(window, cx);
         cx.notify();
     }
 
@@ -124,7 +144,7 @@ impl WalletApp {
         let wc = self.create_word_count;
         match WalletService::generate_mnemonic(wc) {
             Ok(m) => {
-                let pass = self.read_input(&self.passphrase_input, cx);
+                let pass = Zeroizing::new(self.read_input(&self.passphrase_input, cx));
                 let positions = if wc == 12 {
                     [2usize, 6, 10]
                 } else {
@@ -133,9 +153,10 @@ impl WalletApp {
                 self.create_flow = Some(CreateFlow {
                     word_count: wc,
                     mnemonic: m,
-                    passphrase: Zeroizing::new(pass),
+                    passphrase: pass,
                     step: CreateStep::Phrase,
                     confirm_positions: positions,
+                    confirmed: false,
                 });
                 self.auth_error = None;
             }
@@ -173,6 +194,30 @@ impl WalletApp {
         cx.notify();
     }
 
+    /// Continue from the confirm step to the password step when the backup
+    /// check was already passed (the confirm inputs were wiped after submit).
+    pub(crate) fn create_continue_after_confirm(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let can_continue = self
+            .create_flow
+            .as_ref()
+            .map(|flow| flow.confirmed && flow.step == CreateStep::Confirm)
+            .unwrap_or(false);
+        if !can_continue {
+            return;
+        }
+        if let Some(flow) = self.create_flow.as_mut() {
+            flow.step = CreateStep::Password;
+        }
+        self.auth_error = None;
+        self.clear_input(&self.create_pw_input, window, cx);
+        self.clear_input(&self.create_pw2_input, window, cx);
+        cx.notify();
+    }
+
     pub(crate) fn create_check_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(flow) = self.create_flow.as_ref() else {
             return;
@@ -196,6 +241,7 @@ impl WalletApp {
             }
         }
         if let Some(flow) = self.create_flow.as_mut() {
+            flow.confirmed = true;
             flow.step = CreateStep::Password;
         }
         self.auth_error = None;
@@ -214,45 +260,40 @@ impl WalletApp {
         if flow.step != CreateStep::Password {
             return;
         }
-        let pw = self.read_input(&self.create_pw_input, cx);
-        let pw2 = self.read_input(&self.create_pw2_input, cx);
-        if pw.len() < 8 {
+        let password = Zeroizing::new(self.read_input(&self.create_pw_input, cx));
+        let password_confirm = Zeroizing::new(self.read_input(&self.create_pw2_input, cx));
+        if password.chars().count() < 8 {
             self.auth_error = Some("密码至少需要 8 位".into());
             cx.notify();
             return;
         }
-        if pw != pw2 {
+        if password.as_str() != password_confirm.as_str() {
             self.auth_error = Some("两次输入的密码不一致".into());
             cx.notify();
             return;
         }
-        let flow = self.create_flow.take().expect("checked above");
-        let mnemonic = flow.mnemonic.to_string();
-        let passphrase = flow.passphrase.to_string();
+        let Some(flow) = self.create_flow.take() else {
+            return;
+        };
+        let mnemonic = flow.mnemonic.clone();
+        let passphrase = flow.passphrase.clone();
 
         // Wipe secrets from inputs immediately.
-        self.clear_input(&self.passphrase_input, window, cx);
-        self.clear_input(&self.create_pw_input, window, cx);
-        self.clear_input(&self.create_pw2_input, window, cx);
-        self.clear_input(&self.import_pw_input, window, cx);
-        self.clear_input(&self.import_pw2_input, window, cx);
-        for input in &self.confirm_inputs {
-            self.clear_input(input, window, cx);
-        }
+        self.clear_auth_inputs(window, cx);
 
         self.auth_busy = true;
         self.auth_error = None;
         cx.notify();
 
-        let task = self.service.create_wallet(mnemonic, passphrase, pw);
-        cx.spawn(async move |this, cx| {
+        let task = self.service.create_wallet(mnemonic, passphrase, password);
+        cx.spawn_in(window, async move |this, cx| {
             let result = task
                 .await
                 .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.auth_busy = false;
                 match result {
-                    Ok(()) => this.enter_main(cx),
+                    Ok(()) => this.enter_main(window, cx),
                     Err(e) => {
                         this.auth_error = Some(e.to_string());
                         this.create_flow = Some(flow);
@@ -268,9 +309,9 @@ impl WalletApp {
         if self.auth_busy {
             return;
         }
-        let phrase = self.read_input(&self.phrase_input, cx);
-        let pass = self.read_input(&self.import_passphrase_input, cx);
-        match WalletService::preview_wallet(&phrase, &pass) {
+        let phrase = Zeroizing::new(self.read_input(&self.phrase_input, cx));
+        let pass = Zeroizing::new(self.read_input(&self.import_passphrase_input, cx));
+        match WalletService::preview_wallet(phrase.as_str(), pass.as_str()) {
             Ok(preview) => {
                 self.import_preview = Some(preview);
                 self.auth_error = None;
@@ -287,28 +328,41 @@ impl WalletApp {
         if self.auth_busy {
             return;
         }
-        if self.import_preview.is_none() {
+        let Some(prev) = self.import_preview.as_ref() else {
             self.auth_error = Some("请先点击「校验并预览地址」确认助记词正确".into());
             cx.notify();
             return;
+        };
+        // The phrase/passphrase inputs stay editable after previewing; re-derive
+        // and make sure what will be saved is exactly what the user previewed.
+        let phrase = Zeroizing::new(self.read_input(&self.phrase_input, cx));
+        let pass = Zeroizing::new(self.read_input(&self.import_passphrase_input, cx));
+        let preview_ok = matches!(
+            WalletService::preview_wallet(phrase.as_str(), pass.as_str()),
+            Ok(p) if p == *prev
+        );
+        if !preview_ok {
+            self.import_preview = None;
+            self.auth_error =
+                Some("助记词或 passphrase 已修改，请重新点击「校验并预览地址」后确认".into());
+            cx.notify();
+            return;
         }
-        let pw = self.read_input(&self.import_pw_input, cx);
-        let pw2 = self.read_input(&self.import_pw2_input, cx);
-        if pw.len() < 8 {
+        let password = Zeroizing::new(self.read_input(&self.import_pw_input, cx));
+        let password_confirm = Zeroizing::new(self.read_input(&self.import_pw2_input, cx));
+        if password.chars().count() < 8 {
             self.auth_error = Some("密码至少需要 8 位".into());
             cx.notify();
             return;
         }
-        if pw != pw2 {
+        if password.as_str() != password_confirm.as_str() {
             self.auth_error = Some("两次输入的密码不一致".into());
             cx.notify();
             return;
         }
-        let phrase = self.read_input(&self.phrase_input, cx);
-        let pass = self.read_input(&self.import_passphrase_input, cx);
 
-        self.clear_input(&self.phrase_input, window, cx);
-        self.clear_input(&self.import_passphrase_input, window, cx);
+        // Keep the phrase/passphrase inputs until creation succeeds so that a
+        // failed attempt can be retried; `enter_main` wipes them on success.
         self.clear_input(&self.import_pw_input, window, cx);
         self.clear_input(&self.import_pw2_input, window, cx);
 
@@ -316,15 +370,15 @@ impl WalletApp {
         self.auth_error = None;
         cx.notify();
 
-        let task = self.service.create_wallet(phrase, pass, pw);
-        cx.spawn(async move |this, cx| {
+        let task = self.service.create_wallet(phrase, pass, password);
+        cx.spawn_in(window, async move |this, cx| {
             let result = task
                 .await
                 .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.auth_busy = false;
                 match result {
-                    Ok(()) => this.enter_main(cx),
+                    Ok(()) => this.enter_main(window, cx),
                     Err(e) => {
                         this.auth_error = Some(e.to_string());
                         cx.notify();
@@ -339,9 +393,9 @@ impl WalletApp {
         if self.auth_busy {
             return;
         }
-        let pw = self.read_input(&self.unlock_pw_input, cx);
+        let password = Zeroizing::new(self.read_input(&self.unlock_pw_input, cx));
         self.clear_input(&self.unlock_pw_input, window, cx);
-        if pw.is_empty() {
+        if password.is_empty() {
             self.auth_error = Some("请输入密码".into());
             cx.notify();
             return;
@@ -349,15 +403,15 @@ impl WalletApp {
         self.auth_busy = true;
         self.auth_error = None;
         cx.notify();
-        let task = self.service.unlock(pw);
-        cx.spawn(async move |this, cx| {
+        let task = self.service.unlock(password);
+        cx.spawn_in(window, async move |this, cx| {
             let result = task
                 .await
                 .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.auth_busy = false;
                 match result {
-                    Ok(()) => this.enter_main(cx),
+                    Ok(()) => this.enter_main(window, cx),
                     Err(e) => {
                         this.auth_error = Some(e.to_string());
                         cx.notify();
@@ -410,21 +464,41 @@ impl WalletApp {
                     .flex()
                     .flex_col()
                     .gap_5()
-                    .w(px(500.))
+                    .w(px(480.))
                     .p_8()
                     .bg(rgb(theme::CARD))
                     .border_1()
                     .border_color(rgb(theme::BORDER))
-                    .rounded(px(16.))
+                    .rounded(px(18.))
+                    .shadow_lg()
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap_2()
-                            .child(div().text_3xl().font_weight(FontWeight::BOLD).child("GPWallet"))
-                            .child(badge("BTC", theme::BTC_SOFT, theme::BTC))
-                            .child(badge("EVM", theme::EVM_SOFT, theme::EVM)),
+                            .gap_4()
+                            .child(brand_mark(52.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_3xl()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(theme::TEXT))
+                                            .child("GPWallet"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .gap_2()
+                                            .child(badge("BTC", theme::BTC_SOFT, theme::BTC))
+                                            .child(badge("EVM", theme::EVM_SOFT, theme::EVM_TEXT)),
+                                    ),
+                            ),
                     )
                     .child(muted(
                         "本地加密的多链桌面钱包，支持 Bitcoin 与 EVM 网络的收款与付款。",
@@ -459,14 +533,27 @@ impl WalletApp {
             .into_any_element()
     }
 
-    pub(crate) fn render_create(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mut root = screen_shell().child(div().flex().flex_col().gap_4().w(px(620.)).child(
-            heading_row(
-                "创建新钱包",
-                "create-back",
-                cx.listener(|this, _: &ClickEvent, window, cx| this.back_to_welcome(window, cx)),
-            ),
-        ));
+    pub(crate) fn render_create(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let current_step = match self.create_flow.as_ref().map(|f| f.step) {
+            None | Some(CreateStep::Phrase) => 0,
+            Some(CreateStep::Confirm) => 1,
+            Some(CreateStep::Password) => 2,
+        };
+        let mut root = screen_shell().child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .w(px(620.))
+                .child(heading_row(
+                    "创建新钱包",
+                    "create-back",
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.back_to_welcome(window, cx)
+                    }),
+                ))
+                .child(step_indicator(current_step)),
+        );
 
         if self.create_flow.is_none() {
             root = root.child(
@@ -495,7 +582,7 @@ impl WalletApp {
                     .child(warn_box(
                         "passphrase 相当于第 25 个单词：请务必牢记并单独备份。遗失 passphrase 后，仅凭助记词无法恢复此钱包。",
                     ))
-                    .when_some(self.auth_error.clone(), |d, e| d.child(error_box(e)))
+                    .when_some(self.auth_error.as_deref(), |d, e| d.child(error_box(e)))
                     .child(
                         div().flex().flex_row().justify_end().child(
                             primary_button("create-gen", "生成助记词", !self.auth_busy)
@@ -513,12 +600,16 @@ impl WalletApp {
                         .iter()
                         .enumerate()
                         .collect::<Vec<_>>()
-                        .chunks(6)
+                        .chunks(4)
                         .map(|c| c.iter().map(|(i, w)| (*i, **w)).collect())
                         .collect();
                     let phrase_for_copy = flow.mnemonic.to_string();
                     let has_passphrase = !flow.passphrase.is_empty();
-                    let passphrase_for_copy = flow.passphrase.to_string();
+                    let passphrase_for_copy = if has_passphrase {
+                        flow.passphrase.to_string()
+                    } else {
+                        String::new()
+                    };
 
                     let mut c = card()
                         .child(section_title(format!(
@@ -538,12 +629,7 @@ impl WalletApp {
                     if has_passphrase {
                         c = c.child(section_title("Passphrase（第 25 词）")).child(
                             surface_box()
-                                .child(
-                                    div()
-                                        .font_family(theme::MONO_FONT)
-                                        .text_color(rgb(theme::TEXT))
-                                        .child(passphrase_for_copy.clone()),
-                                )
+                                .child(mono(passphrase_for_copy.clone()))
                                 .child(faint("请与助记词分开妥善备份，恢复钱包时需要一并输入。")),
                         );
                     }
@@ -556,12 +642,7 @@ impl WalletApp {
                                 .child(small_button("copy-phrase", "复制助记词", true).on_click(
                                     cx.listener(move |this, _: &ClickEvent, _, cx| {
                                         let text = phrase_for_copy.clone();
-                                        widgets::copy_text(cx, &text);
-                                        this.notify_toast(
-                                            "已复制助记词，请立即粘贴到离线位置并清空剪贴板",
-                                            true,
-                                            cx,
-                                        );
+                                        this.copy_sensitive(&text, "助记词", cx);
                                     }),
                                 ))
                                 .when(has_passphrase, |d| {
@@ -570,23 +651,14 @@ impl WalletApp {
                                             .on_click(cx.listener(
                                                 move |this, _: &ClickEvent, _, cx| {
                                                     let text = passphrase_for_copy.clone();
-                                                    widgets::copy_text(cx, &text);
-                                                    this.notify_toast(
-                                                    "已复制 passphrase，请妥善离线保存并清空剪贴板",
-                                                    true,
-                                                    cx,
-                                                );
+                                                    this.copy_sensitive(&text, " passphrase", cx);
                                                 },
                                             )),
                                     )
                                 }),
                         )
                         .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .justify_end()
-                                .gap_2()
+                            action_row()
                                 .child(secondary_button("create-cancel", "取消", true).on_click(
                                     cx.listener(|this, _: &ClickEvent, window, cx| {
                                         this.back_to_welcome(window, cx)
@@ -604,33 +676,57 @@ impl WalletApp {
                     root = root.child(c);
                 }
                 CreateStep::Confirm => {
-                    let positions = flow.confirm_positions;
-                    let mut c = card().child(section_title("确认备份：请按位置输入对应的单词"));
-                    for (i, pos) in positions.iter().enumerate() {
+                    if flow.confirmed {
+                        let c = card()
+                            .child(section_title("备份确认已完成"))
+                            .child(muted("您已确认助记词备份，可直接继续设置本地解锁密码。"))
+                            .when_some(self.auth_error.as_deref(), |d, e| d.child(error_box(e)))
+                            .child(
+                                action_row()
+                                    .child(
+                                        secondary_button("confirm-back", "上一步", true).on_click(
+                                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                this.create_back_to_phrase(cx)
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        primary_button("confirm-continue", "下一步", true)
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, window, cx| {
+                                                    this.create_continue_after_confirm(window, cx)
+                                                },
+                                            )),
+                                    ),
+                            );
+                        root = root.child(c);
+                    } else {
+                        let positions = flow.confirm_positions;
+                        let mut c = card().child(section_title("确认备份：请按位置输入对应的单词"));
+                        for (i, pos) in positions.iter().enumerate() {
+                            c = c
+                                .child(field_label(format!("第 {} 个单词", pos + 1)))
+                                .child(Input::new(&self.confirm_inputs[i]).w_full());
+                        }
                         c = c
-                            .child(field_label(format!("第 {} 个单词", pos + 1)))
-                            .child(Input::new(&self.confirm_inputs[i]).w_full());
+                            .when_some(self.auth_error.as_deref(), |d, e| d.child(error_box(e)))
+                            .child(
+                                action_row()
+                                    .child(
+                                        secondary_button("confirm-back", "上一步", true).on_click(
+                                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                this.create_back_to_phrase(cx)
+                                            }),
+                                        ),
+                                    )
+                                    .child(primary_button("confirm-check", "确认", true).on_click(
+                                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                                            this.create_check_confirm(window, cx)
+                                        }),
+                                    )),
+                            );
+                        root = root.child(c);
                     }
-                    c = c
-                        .when_some(self.auth_error.clone(), |d, e| d.child(error_box(e)))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .justify_end()
-                                .gap_2()
-                                .child(secondary_button("confirm-back", "上一步", true).on_click(
-                                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.create_back_to_phrase(cx)
-                                    }),
-                                ))
-                                .child(primary_button("confirm-check", "确认", true).on_click(
-                                    cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.create_check_confirm(window, cx)
-                                    }),
-                                )),
-                        );
-                    root = root.child(c);
                 }
                 CreateStep::Password => {
                     let busy = self.auth_busy;
@@ -643,13 +739,9 @@ impl WalletApp {
                         .child(Input::new(&self.create_pw_input).mask_toggle().w_full())
                         .child(field_label("确认密码"))
                         .child(Input::new(&self.create_pw2_input).mask_toggle().w_full())
-                        .when_some(self.auth_error.clone(), |d, e| d.child(error_box(e)))
+                        .when_some(self.auth_error.as_deref(), |d, e| d.child(error_box(e)))
                         .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .justify_end()
-                                .gap_2()
+                            action_row()
                                 .child(
                                     secondary_button("pw-back", "上一步", !busy).on_click(cx.listener(
                                         |this, _: &ClickEvent, _, cx| {
@@ -674,13 +766,13 @@ impl WalletApp {
                 }
             }
         }
-        let _ = window;
         root.into_any_element()
     }
 
     pub(crate) fn render_import(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.auth_busy;
         let mut c = card()
+            .shadow_lg()
             .child(section_title("输入助记词"))
             .child(Input::new(&self.phrase_input).w_full())
             .child(section_title("可选：BIP39 passphrase"))
@@ -689,7 +781,7 @@ impl WalletApp {
                     .mask_toggle()
                     .w_full(),
             )
-            .when_some(self.auth_error.clone(), |d, e| d.child(error_box(e)))
+            .when_some(self.auth_error.as_deref(), |d, e| d.child(error_box(e)))
             .child(div().flex().flex_row().justify_end().child(
                 secondary_button("import-preview", "校验并预览地址", !busy).on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| this.import_preview_click(cx)),
@@ -702,26 +794,11 @@ impl WalletApp {
                 .child(
                     surface_box()
                         .child(faint("EVM 地址（ETH / BSC 通用）"))
-                        .child(
-                            div()
-                                .font_family(theme::MONO_FONT)
-                                .text_color(rgb(theme::TEXT))
-                                .child(p.evm_address.clone()),
-                        )
+                        .child(mono(p.evm_address.clone()))
                         .child(faint("Bitcoin 主网 · P2WPKH（bc1q…）"))
-                        .child(
-                            div()
-                                .font_family(theme::MONO_FONT)
-                                .text_color(rgb(theme::TEXT))
-                                .child(p.btc_p2wpkh_mainnet.clone()),
-                        )
+                        .child(mono(p.btc_p2wpkh_mainnet.clone()))
                         .child(faint("Bitcoin 主网 · P2TR（bc1p…）"))
-                        .child(
-                            div()
-                                .font_family(theme::MONO_FONT)
-                                .text_color(rgb(theme::TEXT))
-                                .child(p.btc_p2tr_mainnet.clone()),
-                        ),
+                        .child(mono(p.btc_p2tr_mainnet.clone())),
                 )
                 .child(info_box(
                     "请确认以上地址与您原钱包中显示的一致（若使用了 passphrase，地址也会不同）。",
@@ -775,6 +852,7 @@ impl WalletApp {
     pub(crate) fn render_unlock(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.auth_busy;
         let mut c = card()
+            .shadow_lg()
             .child(
                 div()
                     .flex()
@@ -782,11 +860,11 @@ impl WalletApp {
                     .items_center()
                     .gap_2()
                     .child(page_title("解锁钱包"))
-                    .child(badge("已加密", theme::GREEN_SOFT, 0x7ee2a8)),
+                    .child(badge("已加密", theme::GREEN_SOFT, theme::GREEN_TEXT)),
             )
             .child(muted("输入本地密码以解密助记词并解锁钱包。"))
             .child(Input::new(&self.unlock_pw_input).mask_toggle().w_full())
-            .when_some(self.auth_error.clone(), |d, e| d.child(error_box(e)))
+            .when_some(self.auth_error.as_deref(), |d, e| d.child(error_box(e)))
             .child(
                 primary_button("unlock-btn", if busy { "正在解锁…" } else { "解锁" }, !busy)
                     .w_full()
@@ -802,11 +880,7 @@ impl WalletApp {
                     "重置将删除本机加密密钥文件。您必须拥有助记词（及 passphrase）才能重新导入并恢复钱包。设置与发送记录会保留。",
                 ))
                 .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap_2()
-                        .justify_end()
+                    action_row()
                         .child(
                             secondary_button("reset-cancel", "取消", !busy).on_click(cx.listener(
                                 |this, _: &ClickEvent, _, cx| this.cancel_reset(cx),
@@ -842,15 +916,17 @@ impl WalletApp {
                             .flex_row()
                             .items_center()
                             .justify_center()
-                            .gap_2()
+                            .gap_3()
+                            .child(brand_mark(40.))
                             .child(
                                 div()
                                     .text_2xl()
                                     .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(theme::TEXT))
                                     .child("GPWallet"),
                             )
                             .child(badge("BTC", theme::BTC_SOFT, theme::BTC))
-                            .child(badge("EVM", theme::EVM_SOFT, theme::EVM)),
+                            .child(badge("EVM", theme::EVM_SOFT, theme::EVM_TEXT)),
                     )
                     .child(c),
             )

@@ -156,12 +156,12 @@ pub fn transfer_calldata_hex(to: Address, amount: U256) -> String {
 
 /// `symbol()` selector (0x95d89b41).
 pub fn symbol_calldata() -> Vec<u8> {
-    hex::decode("95d89b41").unwrap()
+    vec![0x95, 0xd8, 0x9b, 0x41]
 }
 
 /// `decimals()` selector (0x313ce567).
 pub fn decimals_calldata() -> Vec<u8> {
-    hex::decode("313ce567").unwrap()
+    vec![0x31, 0x3c, 0xe5, 0x67]
 }
 
 /// Decode the first 32-byte word of an `eth_call` result as U256.
@@ -193,10 +193,14 @@ pub fn parse_erc20_symbol(data: &[u8]) -> Option<String> {
     // Try ABI string: word0 = offset (usually 32), at offset: length + bytes.
     if data.len() >= 64 {
         let offset = usize::try_from(U256::from_be_slice(&data[..32])).ok()?;
-        if offset >= 32 && offset + 32 <= data.len() {
-            let len = usize::try_from(U256::from_be_slice(&data[offset..offset + 32])).ok()?;
-            if len > 0 && len <= 64 && offset + 32 + len <= data.len() {
-                if let Ok(s) = std::str::from_utf8(&data[offset + 32..offset + 32 + len]) {
+        // The length word sits at `offset`; string bytes start right after it.
+        let len_end = offset.checked_add(32)?;
+        if offset >= 32 && len_end <= data.len() {
+            let len = usize::try_from(U256::from_be_slice(&data[offset..len_end])).ok()?;
+            let str_start = len_end;
+            let str_end = str_start.checked_add(len)?;
+            if len > 0 && len <= 64 && str_end <= data.len() {
+                if let Ok(s) = std::str::from_utf8(&data[str_start..str_end]) {
                     if let Some(clean) = sanitize_token_text(s, 16) {
                         return Some(clean);
                     }
@@ -396,6 +400,12 @@ mod tests {
         assert_eq!(parse_erc20_symbol(&mkr).as_deref(), Some("MKR"));
         // Garbage / too long / empty.
         assert_eq!(parse_erc20_symbol(&[0u8; 32]), None);
+        // Crafted offset near usize::MAX must not overflow / panic.
+        let mut huge_offset = vec![0u8; 96];
+        huge_offset[..32].copy_from_slice(&U256::MAX.to_be_bytes::<32>());
+        assert_eq!(parse_erc20_symbol(&huge_offset), None);
+        huge_offset[..32].copy_from_slice(&U256::from(usize::MAX as u64 - 16).to_be_bytes::<32>());
+        assert_eq!(parse_erc20_symbol(&huge_offset), None);
         let long = "A".repeat(100);
         let mut abi = vec![0u8; 64];
         abi[31] = 32;

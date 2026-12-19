@@ -40,14 +40,17 @@ pub fn normalize(input: &str) -> String {
 
 /// Validate a mnemonic (normalizing whitespace/case first) and return the parsed value.
 pub fn validate(input: &str) -> Result<Mnemonic> {
-    let normalized = normalize(input);
+    let normalized = Zeroizing::new(normalize(input));
+    if normalized.is_empty() {
+        return Err(WalletError::InvalidMnemonic("请输入助记词".into()));
+    }
     let words = normalized.split(' ').count();
-    if !(12..=24).contains(&words) || words % 3 != 0 {
+    if !WORD_COUNTS.contains(&words) {
         return Err(WalletError::InvalidMnemonic(format!(
-            "单词数量应为 12/15/18/21/24，当前为 {words}"
+            "单词数量应为 12 或 24，当前为 {words}"
         )));
     }
-    Mnemonic::parse_in_normalized(Language::English, &normalized)
+    Mnemonic::parse_in_normalized(Language::English, normalized.as_str())
         .map_err(|e| WalletError::InvalidMnemonic(format!("校验失败：{e}")))
 }
 

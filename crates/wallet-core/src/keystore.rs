@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use aes_gcm::aead::{AeadInOut, KeyInit};
-use aes_gcm::{Aes256Gcm, Key, Nonce};
+use aes_gcm::{Aes256Gcm, Nonce};
 use argon2::{Algorithm, Argon2, Params, Version};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
@@ -16,6 +16,16 @@ const AAD: &[u8] = b"gpwallet-keystore-v1";
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
 const KEY_LEN: usize = 32;
+/// Defense-in-depth bounds for KDF parameters read back from a keystore file.
+const MIN_SALT_LEN: usize = 16;
+const MAX_SALT_LEN: usize = 64;
+const MIN_M_COST_KIB: u32 = 8;
+const MAX_M_COST_KIB: u32 = 1024 * 1024; // 1 GiB
+const MAX_T_COST: u32 = 16;
+const MAX_P_COST: u32 = 16;
+/// Upper bound for the encrypted payload (a tiny JSON object) so a corrupt or
+/// hostile keystore file cannot trigger a huge hex decode/allocation.
+const MAX_CIPHERTEXT_HEX_LEN: usize = 8 * 1024;
 
 /// Production Argon2id parameters (64 MiB, 3 passes, 1 lane).
 pub const DEFAULT_M_COST_KIB: u32 = 64 * 1024;
@@ -113,8 +123,7 @@ fn encrypt_payload(
     payload.mnemonic.zeroize();
     payload.passphrase.zeroize();
 
-    let key_arr: [u8; KEY_LEN] = *key;
-    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key_arr));
+    let cipher = Aes256Gcm::new_from_slice(key.as_slice()).map_err(|_| WalletError::Crypto)?;
     let nonce_arr: [u8; NONCE_LEN] = nonce_bytes
         .as_slice()
         .try_into()
@@ -150,13 +159,26 @@ fn decrypt_payload(file: &KeystoreFile, password: &str) -> Result<DecryptedWalle
     {
         return Err(WalletError::InvalidData("不支持的密钥库格式".into()));
     }
+    if file.kdf.salt.len() > MAX_SALT_LEN * 2
+        || file.cipher.nonce.len() != NONCE_LEN * 2
+        || file.cipher.ciphertext.len() > MAX_CIPHERTEXT_HEX_LEN
+    {
+        return Err(WalletError::InvalidData("密钥库损坏".into()));
+    }
     let salt =
         hex::decode(&file.kdf.salt).map_err(|_| WalletError::InvalidData("密钥库损坏".into()))?;
     let nonce_bytes = hex::decode(&file.cipher.nonce)
         .map_err(|_| WalletError::InvalidData("密钥库损坏".into()))?;
     let mut ciphertext = hex::decode(&file.cipher.ciphertext)
         .map_err(|_| WalletError::InvalidData("密钥库损坏".into()))?;
-    if nonce_bytes.len() != NONCE_LEN {
+    if nonce_bytes.len() != NONCE_LEN
+        || !(MIN_SALT_LEN..=MAX_SALT_LEN).contains(&salt.len())
+        || !(MIN_M_COST_KIB..=MAX_M_COST_KIB).contains(&file.kdf.m_cost_kib)
+        || file.kdf.t_cost == 0
+        || file.kdf.t_cost > MAX_T_COST
+        || file.kdf.p_cost == 0
+        || file.kdf.p_cost > MAX_P_COST
+    {
         return Err(WalletError::InvalidData("密钥库损坏".into()));
     }
 
@@ -167,8 +189,7 @@ fn decrypt_payload(file: &KeystoreFile, password: &str) -> Result<DecryptedWalle
         file.kdf.t_cost,
         file.kdf.p_cost,
     )?;
-    let key_arr: [u8; KEY_LEN] = *key;
-    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key_arr));
+    let cipher = Aes256Gcm::new_from_slice(key.as_slice()).map_err(|_| WalletError::Crypto)?;
     let nonce_arr: [u8; NONCE_LEN] = nonce_bytes
         .as_slice()
         .try_into()
@@ -189,22 +210,7 @@ fn decrypt_payload(file: &KeystoreFile, password: &str) -> Result<DecryptedWalle
 }
 
 fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| WalletError::Io("无效的文件路径".into()))?;
-    let tmp = path.with_file_name(format!("{file_name}.tmp"));
-    {
-        use std::io::Write;
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(contents)?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, path)?;
-    Ok(())
+    crate::storage::write_bytes_atomic(path, contents)
 }
 
 /// Create and persist an encrypted keystore for the given mnemonic/passphrase.
@@ -266,7 +272,7 @@ pub fn remove_keystore(path: &Path) -> Result<()> {
     }
 }
 
-/// Default app data directory (`%APPDATA%\gpWallet` on Windows).
+/// Default app data directory (`%APPDATA%\gpwallet\gpWallet` on Windows).
 pub fn default_data_dir() -> Result<PathBuf> {
     let dirs = directories::ProjectDirs::from("com", "gpwallet", "gpWallet")
         .ok_or_else(|| WalletError::Io("无法确定应用数据目录".into()))?;
@@ -330,6 +336,33 @@ mod tests {
         file.kdf.salt = hex::encode(salt);
         fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
         assert!(unlock_keystore(&path, "password123").is_err());
+    }
+
+    #[test]
+    fn tampered_kdf_params_are_rejected_without_allocating() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_path(&dir);
+        create_keystore_with_params(&path, "some mnemonic", "", "password123", 8 * 1024, 1, 1)
+            .unwrap();
+        let mut file: KeystoreFile = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for (m, t, p) in [
+            (u32::MAX, 1, 1),
+            (8 * 1024, 0, 1),
+            (8 * 1024, 17, 1),
+            (8 * 1024, 1, 17),
+            (4, 1, 1),
+        ] {
+            file.kdf.m_cost_kib = m;
+            file.kdf.t_cost = t;
+            file.kdf.p_cost = p;
+            let json = serde_json::to_vec(&file).unwrap();
+            let p2 = dir.path().join("tampered.json");
+            fs::write(&p2, json).unwrap();
+            assert!(matches!(
+                unlock_keystore(&p2, "password123"),
+                Err(WalletError::InvalidData(_))
+            ));
+        }
     }
 
     #[test]

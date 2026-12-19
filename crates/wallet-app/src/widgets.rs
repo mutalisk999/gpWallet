@@ -1,5 +1,7 @@
 //! Shared visual building blocks and small formatting helpers.
 
+use std::sync::{Arc, Mutex, OnceLock};
+
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use qrcode::{Color, EcLevel, QrCode};
@@ -15,7 +17,124 @@ pub fn card() -> Div {
         .bg(rgb(theme::CARD))
         .border_1()
         .border_color(rgb(theme::BORDER))
-        .rounded(px(12.))
+        .rounded(px(14.))
+        .shadow_sm()
+}
+
+/// Rounded square logo mark used on auth screens and the sidebar.
+pub fn brand_mark(size_px: f32) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(size_px))
+        .h(px(size_px))
+        .rounded(px(size_px * 0.28))
+        .bg(rgb(theme::ACCENT))
+        .text_color(rgb(theme::WHITE))
+        .font_weight(FontWeight::BOLD)
+        .text_size(px(size_px * 0.5))
+        .child("G")
+}
+
+/// Heading inside a card (one level below the page title).
+pub fn card_title(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_lg()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(theme::TEXT))
+        .child(text.into())
+}
+
+/// Page heading row with the title on the left and controls on the right.
+pub fn page_header(title: impl Into<SharedString>, right: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(page_title(title))
+        .child(right)
+}
+
+/// Label/value row used inside summary boxes.
+pub fn kv_row(label: &str, value: impl Into<SharedString>, mono: bool) -> Div {
+    let mut value_el = div().text_color(rgb(theme::TEXT)).child(value.into());
+    if mono {
+        value_el = value_el.font_family(theme::MONO_FONT);
+    }
+    div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .justify_between()
+        .gap_4()
+        .w_full()
+        .child(
+            div()
+                .flex_none()
+                .text_color(rgb(theme::TEXT_DIM))
+                .child(label.to_string()),
+        )
+        .child(div().flex().justify_end().child(value_el))
+}
+
+/// Monospace text for addresses, transaction IDs and URLs.
+pub fn mono(text: impl Into<SharedString>) -> Div {
+    div()
+        .font_family(theme::MONO_FONT)
+        .text_sm()
+        .text_color(rgb(theme::TEXT))
+        .child(text.into())
+}
+
+/// Smaller, muted monospace text for secondary identifiers.
+pub fn mono_dim(text: impl Into<SharedString>) -> Div {
+    div()
+        .font_family(theme::MONO_FONT)
+        .text_xs()
+        .text_color(rgb(theme::TEXT_DIM))
+        .child(text.into())
+}
+
+/// Right-aligned row for dialog / form action buttons.
+pub fn action_row() -> Div {
+    div().flex().flex_row().justify_end().gap_2()
+}
+
+/// Full-window dimmed backdrop that hosts a modal card; blocks clicks behind it.
+/// Callers may attach `.on_click` for click-outside dismissal (the modal card
+/// should stop propagation so clicks inside it never reach the backdrop).
+pub fn overlay_backdrop(id: &'static str, content: impl IntoElement) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba(theme::BACKDROP))
+        .occlude()
+        .child(content)
+}
+
+/// Hairline separator between groups of related content.
+pub fn divider() -> Div {
+    div().w_full().h(px(1.)).bg(rgb(theme::BORDER))
+}
+
+/// Small filled status dot.
+pub fn dot(color: u32, size_px: f32) -> Div {
+    div()
+        .flex_none()
+        .w(px(size_px))
+        .h(px(size_px))
+        .rounded_full()
+        .bg(rgb(color))
 }
 
 pub fn surface_box() -> Div {
@@ -32,7 +151,7 @@ pub fn surface_box() -> Div {
 
 pub fn page_title(text: impl Into<SharedString>) -> Div {
     div()
-        .text_xl()
+        .text_2xl()
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(theme::TEXT))
         .child(text.into())
@@ -68,29 +187,121 @@ pub fn field_label(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-fn button_base(
-    id: impl Into<ElementId>,
+/// Visual variants of the standard button. Each variant defines its own
+/// normal / hover / active / disabled palette and whether it is outlined.
+#[derive(Clone, Copy)]
+enum ButtonVariant {
+    Primary,
+    Secondary,
+    Danger,
+}
+
+struct ButtonPalette {
     bg: u32,
     hover_bg: u32,
+    active_bg: u32,
     fg: u32,
-    enabled: bool,
-) -> Stateful<Div> {
+    outlined: bool,
+    focus_border: u32,
+}
+
+impl ButtonVariant {
+    fn palette(self) -> ButtonPalette {
+        match self {
+            Self::Primary => ButtonPalette {
+                bg: theme::ACCENT,
+                hover_bg: theme::ACCENT_HOVER,
+                active_bg: theme::ACCENT_ACTIVE,
+                fg: theme::WHITE,
+                outlined: false,
+                focus_border: theme::WHITE,
+            },
+            Self::Secondary => ButtonPalette {
+                bg: theme::CARD_HOVER,
+                hover_bg: theme::CARD_HOVER_STRONG,
+                active_bg: theme::CARD,
+                fg: theme::TEXT,
+                outlined: true,
+                focus_border: theme::ACCENT_TEXT,
+            },
+            Self::Danger => ButtonPalette {
+                bg: theme::DANGER,
+                hover_bg: theme::DANGER_HOVER,
+                active_bg: theme::DANGER_ACTIVE,
+                fg: theme::WHITE,
+                outlined: false,
+                focus_border: theme::WHITE,
+            },
+        }
+    }
+}
+
+fn button_base(id: impl Into<ElementId>, variant: ButtonVariant, enabled: bool) -> Stateful<Div> {
+    let ButtonPalette {
+        bg,
+        hover_bg,
+        active_bg,
+        fg,
+        outlined,
+        focus_border,
+    } = variant.palette();
+    let idle_bg = if enabled { bg } else { theme::CARD_HOVER };
+    let idle_border = if outlined {
+        if enabled {
+            theme::BORDER_STRONG
+        } else {
+            theme::BORDER
+        }
+    } else {
+        idle_bg
+    };
     div()
         .id(id)
+        .role(Role::Button)
         .flex()
         .items_center()
         .justify_center()
         .h(px(38.))
         .px(px(18.))
-        .rounded(px(8.))
-        .bg(rgb(if enabled { bg } else { theme::BORDER }))
+        .rounded(px(9.))
+        .border_1()
+        .border_color(rgb(idle_border))
+        .bg(rgb(idle_bg))
         .text_color(rgb(if enabled { fg } else { theme::TEXT_FAINT }))
         .text_sm()
         .font_weight(FontWeight::SEMIBOLD)
         .whitespace_nowrap()
-        .when(enabled, |d| {
-            d.cursor_pointer().hover(move |s| s.bg(rgb(hover_bg)))
+        .when(enabled, move |d| {
+            d.tab_index(0)
+                .focus_visible(move |s| s.border_color(rgb(focus_border)))
+                .cursor_pointer()
+                .hover(move |s| {
+                    s.bg(rgb(hover_bg)).border_color(rgb(if outlined {
+                        theme::BORDER_STRONG
+                    } else {
+                        hover_bg
+                    }))
+                })
+                .active(move |s| {
+                    s.bg(rgb(active_bg)).border_color(rgb(if outlined {
+                        theme::BORDER_STRONG
+                    } else {
+                        active_bg
+                    }))
+                })
         })
+}
+
+fn button_with_label(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    variant: ButtonVariant,
+    enabled: bool,
+) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    button_base(id, variant, enabled)
+        .aria_label(label.clone())
+        .child(label)
 }
 
 pub fn primary_button(
@@ -98,14 +309,7 @@ pub fn primary_button(
     label: impl Into<SharedString>,
     enabled: bool,
 ) -> Stateful<Div> {
-    button_base(
-        id,
-        theme::ACCENT,
-        theme::ACCENT_HOVER,
-        theme::WHITE,
-        enabled,
-    )
-    .child(label.into())
+    button_with_label(id, label, ButtonVariant::Primary, enabled)
 }
 
 pub fn secondary_button(
@@ -113,7 +317,7 @@ pub fn secondary_button(
     label: impl Into<SharedString>,
     enabled: bool,
 ) -> Stateful<Div> {
-    button_base(id, theme::CARD_HOVER, 0x263245, theme::TEXT, enabled).child(label.into())
+    button_with_label(id, label, ButtonVariant::Secondary, enabled)
 }
 
 pub fn danger_button(
@@ -121,7 +325,7 @@ pub fn danger_button(
     label: impl Into<SharedString>,
     enabled: bool,
 ) -> Stateful<Div> {
-    button_base(id, 0xb62324, 0xd32f2f, theme::WHITE, enabled).child(label.into())
+    button_with_label(id, label, ButtonVariant::Danger, enabled)
 }
 
 /// Small compact button used inside rows/cards.
@@ -130,15 +334,28 @@ pub fn small_button(
     label: impl Into<SharedString>,
     enabled: bool,
 ) -> Stateful<Div> {
+    let label: SharedString = label.into();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
         .flex()
         .items_center()
         .justify_center()
-        .h(px(28.))
-        .px(px(10.))
-        .rounded(px(6.))
-        .bg(rgb(theme::CARD_HOVER))
+        .h(px(30.))
+        .px(px(12.))
+        .rounded(px(8.))
+        .bg(rgb(if enabled {
+            theme::CARD_HOVER
+        } else {
+            theme::CARD
+        }))
+        .border_1()
+        .border_color(rgb(if enabled {
+            theme::BORDER_STRONG
+        } else {
+            theme::BORDER
+        }))
         .text_color(rgb(if enabled {
             theme::TEXT
         } else {
@@ -148,9 +365,13 @@ pub fn small_button(
         .font_weight(FontWeight::SEMIBOLD)
         .whitespace_nowrap()
         .when(enabled, |d| {
-            d.cursor_pointer().hover(|s| s.bg(rgb(0x263245)))
+            d.tab_index(0)
+                .focus_visible(|s| s.border_color(rgb(theme::ACCENT_TEXT)))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(theme::CARD_HOVER_STRONG)))
+                .active(|s| s.bg(rgb(theme::CARD)))
         })
-        .child(label.into())
+        .child(label)
 }
 
 /// Selectable chip/tab. `active_color` is the background when selected.
@@ -160,15 +381,29 @@ pub fn chip(
     active: bool,
     active_color: u32,
 ) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    // Active chips use a tinted fill with a coloured outline instead of a solid
+    // accent fill: white text on orange/purple/green accents fails WCAG contrast.
+    let active_fill = rgba((active_color << 8) | 0x2e);
+    let active_fill_hover = rgba((active_color << 8) | 0x3d);
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .aria_selected(active)
+        .tab_index(0)
+        .focus_visible(move |s| s.border_color(rgb(theme::ACCENT_TEXT)))
         .flex()
         .items_center()
         .justify_center()
         .h(px(32.))
         .px(px(14.))
         .rounded(px(8.))
-        .bg(rgb(if active { active_color } else { theme::CARD }))
+        .bg(if active {
+            active_fill
+        } else {
+            rgb(theme::CARD)
+        })
         .border_1()
         .border_color(rgb(if active { active_color } else { theme::BORDER }))
         .text_color(rgb(if active {
@@ -185,20 +420,27 @@ pub fn chip(
         .whitespace_nowrap()
         .cursor_pointer()
         .hover(move |s| {
-            s.bg(rgb(if active {
-                active_color
+            s.bg(if active {
+                active_fill_hover
             } else {
-                theme::CARD_HOVER
-            }))
+                rgb(theme::CARD_HOVER)
+            })
         })
-        .child(label.into())
+        .active(move |s| {
+            s.bg(if active {
+                active_fill_hover
+            } else {
+                rgb(theme::CARD_HOVER)
+            })
+        })
+        .child(label)
 }
 
 pub fn badge(text: impl Into<SharedString>, bg: u32, fg: u32) -> Div {
     div()
         .px(px(8.))
-        .py(px(2.))
-        .rounded(px(4.))
+        .py(px(3.))
+        .rounded(px(6.))
         .bg(rgb(bg))
         .text_color(rgb(fg))
         .text_xs()
@@ -214,9 +456,9 @@ pub fn error_box(msg: impl Into<SharedString>) -> Div {
         .rounded(px(8.))
         .bg(rgb(theme::DANGER_SOFT))
         .border_1()
-        .border_color(rgb(0x6e2b2b))
+        .border_color(rgb(theme::DANGER_BORDER))
         .text_sm()
-        .text_color(rgb(0xffb4ae))
+        .text_color(rgb(theme::DANGER_TEXT))
         .child(msg.into())
 }
 
@@ -227,9 +469,9 @@ pub fn warn_box(msg: impl Into<SharedString>) -> Div {
         .rounded(px(8.))
         .bg(rgb(theme::WARN_SOFT))
         .border_1()
-        .border_color(rgb(0x6b5520))
+        .border_color(rgb(theme::WARN_BORDER))
         .text_sm()
-        .text_color(rgb(0xf2cc60))
+        .text_color(rgb(theme::WARN_TEXT))
         .child(msg.into())
 }
 
@@ -240,9 +482,9 @@ pub fn info_box(msg: impl Into<SharedString>) -> Div {
         .rounded(px(8.))
         .bg(rgb(theme::ACCENT_SOFT))
         .border_1()
-        .border_color(rgb(0x2a4a7a))
+        .border_color(rgb(theme::ACCENT_BORDER))
         .text_sm()
-        .text_color(rgb(0xbcd4ff))
+        .text_color(rgb(theme::ACCENT_TEXT))
         .child(msg.into())
 }
 
@@ -263,9 +505,40 @@ struct QrMatrix {
     cells: Vec<bool>,
 }
 
+/// Recently encoded QR matrices keyed by payload.
+type QrCacheEntries = Vec<(String, Arc<QrMatrix>)>;
+
+/// Cache recently encoded QR matrices so re-rendering an address does not
+/// re-run the encoder on the UI thread every frame.
+fn qr_matrix(data: &str) -> Option<Arc<QrMatrix>> {
+    const CACHE_CAPACITY: usize = 8;
+    static CACHE: OnceLock<Mutex<QrCacheEntries>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    let mut entries = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((_, matrix)) = entries.iter().find(|(key, _)| key == data) {
+        return Some(matrix.clone());
+    }
+    let code = QrCode::with_error_correction_level(data.as_bytes(), EcLevel::M).ok()?;
+    let matrix = Arc::new(QrMatrix {
+        width: code.width(),
+        cells: code
+            .to_colors()
+            .into_iter()
+            .map(|c| c == Color::Dark)
+            .collect(),
+    });
+    if entries.len() >= CACHE_CAPACITY {
+        entries.remove(0);
+    }
+    entries.push((data.to_string(), matrix.clone()));
+    Some(matrix)
+}
+
 /// Render `data` as a QR code. Falls back to a short text placeholder on error.
 pub fn qr_view(data: &str, size_px: f32) -> AnyElement {
-    let Ok(code) = QrCode::with_error_correction_level(data.as_bytes(), EcLevel::M) else {
+    let Some(matrix) = qr_matrix(data) else {
         return div()
             .size(px(size_px))
             .flex()
@@ -276,14 +549,6 @@ pub fn qr_view(data: &str, size_px: f32) -> AnyElement {
             .child("二维码生成失败")
             .into_any_element();
     };
-    let matrix = QrMatrix {
-        width: code.width(),
-        cells: code
-            .to_colors()
-            .into_iter()
-            .map(|c| c == Color::Dark)
-            .collect(),
-    };
     div()
         .w(px(size_px))
         .h(px(size_px))
@@ -293,9 +558,10 @@ pub fn qr_view(data: &str, size_px: f32) -> AnyElement {
         .overflow_hidden()
         .child(
             canvas(
-                move |bounds, _window, _cx| (bounds, matrix),
+                move |bounds, _window, _cx| (bounds, matrix.clone()),
                 |_bounds, (area, matrix), window, _cx| {
-                    let quiet = 2.0f32;
+                    // QR spec recommends a 4-module quiet zone for reliable scanning.
+                    let quiet = 4.0f32;
                     let total = matrix.width as f32 + quiet * 2.0;
                     let cell = area.size.width / total;
                     for y in 0..matrix.width {
@@ -307,7 +573,7 @@ pub fn qr_view(data: &str, size_px: f32) -> AnyElement {
                                     point(ox, oy),
                                     size(cell + px(0.35), cell + px(0.35)),
                                 );
-                                window.paint_quad(fill(b, rgb(0x000000)));
+                                window.paint_quad(fill(b, rgb(theme::QR_DARK)));
                             }
                         }
                     }

@@ -64,6 +64,7 @@ pub struct RawTransaction {
 }
 
 /// Sign an EIP-1559 or legacy transaction locally with a raw 32-byte private key.
+#[allow(clippy::too_many_arguments)]
 pub fn sign_transaction(
     secret: &[u8; 32],
     chain_id: u64,
@@ -125,6 +126,8 @@ pub fn sign_transaction(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloy::consensus::Signed;
+    use alloy::eips::eip2718::Decodable2718;
     use alloy::primitives::keccak256;
 
     const SECRET: [u8; 32] = [0x11; 32];
@@ -168,6 +171,22 @@ mod tests {
             format!("0x{}", hex::encode(keccak256(&rt.raw).as_slice()))
         );
         assert_eq!(rt.txid.len(), 66);
+
+        // Decode the broadcast payload and recover the signer to prove the
+        // signature is valid for the expected key.
+        let mut slice = rt.raw.as_slice();
+        let signed = Signed::<TxEip1559>::decode_2718(&mut slice).unwrap();
+        assert!(slice.is_empty());
+        let expected = PrivateKeySigner::from_slice(&SECRET).unwrap().address();
+        assert_eq!(
+            signed
+                .signature()
+                .recover_address_from_prehash(&signed.signature_hash())
+                .unwrap(),
+            expected
+        );
+        assert_eq!(signed.tx().nonce, 7);
+        assert_eq!(signed.tx().chain_id, 1);
     }
 
     #[test]
@@ -193,6 +212,19 @@ mod tests {
             rt.txid,
             format!("0x{}", hex::encode(keccak256(&rt.raw).as_slice()))
         );
+
+        let mut slice = rt.raw.as_slice();
+        let signed = Signed::<TxLegacy>::decode_2718(&mut slice).unwrap();
+        assert!(slice.is_empty());
+        let expected = PrivateKeySigner::from_slice(&SECRET).unwrap().address();
+        assert_eq!(
+            signed
+                .signature()
+                .recover_address_from_prehash(&signed.signature_hash())
+                .unwrap(),
+            expected
+        );
+        assert_eq!(signed.tx().chain_id, Some(97));
     }
 
     #[test]

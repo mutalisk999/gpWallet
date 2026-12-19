@@ -150,12 +150,17 @@ impl WalletApp {
     ) -> AnyElement {
         let chain = self.settings_chain;
         let busy = self.rpc_busy;
-        let info = self
-            .rpc_info
-            .clone()
-            .filter(|i| i.chain == chain)
-            .unwrap_or_else(|| self.service.evm_rpc_info(chain));
-        let probes: Option<Vec<ProbedRpc>> = self.rpc_probes.clone();
+        // Borrow the cached snapshot instead of cloning it every frame; only
+        // build a fresh one when the cache is missing for this chain.
+        let fallback_info;
+        let info = match self.rpc_info.as_ref().filter(|i| i.chain == chain) {
+            Some(info) => info,
+            None => {
+                fallback_info = self.service.evm_rpc_info(chain);
+                &fallback_info
+            }
+        };
+        let probes: Option<&[ProbedRpc]> = self.rpc_probes.as_deref();
 
         let chain_row = div().flex().flex_row().flex_wrap().gap_2().children(
             EvmChain::ALL.into_iter().enumerate().map(|(i, c)| {
@@ -184,16 +189,16 @@ impl WalletApp {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(page_title("RPC 节点"))
+                    .child(card_title("RPC 节点"))
                     .child(badge(
                         format!("Chain ID {}", chain.chain_id()),
                         theme::CARD_HOVER,
                         theme::TEXT_DIM,
                     ))
                     .child(if custom_active {
-                        badge("自定义覆盖", theme::WARN_SOFT, 0xf2cc60)
+                        badge("自定义覆盖", theme::WARN_SOFT, theme::WARN_TEXT)
                     } else {
-                        badge("自动选择", theme::ACCENT_SOFT, 0xbcd4ff)
+                        badge("自动选择", theme::ACCENT_SOFT, theme::ACCENT_TEXT)
                     }),
             )
             .child(muted(format!(
@@ -203,12 +208,7 @@ impl WalletApp {
             .child(
                 surface_box()
                     .child(faint("当前使用的 RPC"))
-                    .child(
-                        div()
-                            .font_family(theme::MONO_FONT)
-                            .text_color(rgb(theme::TEXT))
-                            .child(info.current_url.clone().unwrap_or_else(|| "尚未选择".into())),
-                    )
+                    .child(mono(info.current_url.as_deref().unwrap_or("尚未选择")))
                     .child(
                         div()
                             .flex()
@@ -258,11 +258,11 @@ impl WalletApp {
                         })),
                     ),
             )
-            .when_some(self.rpc_err.clone(), |d, e| d.child(error_box(e)));
+            .when_some(self.rpc_err.as_deref(), |d, e| d.child(error_box(e)));
 
         // Candidate list / probe results
         rpc_card = rpc_card.child(section_title("候选节点与延迟"));
-        match &probes {
+        match probes {
             Some(list) => {
                 if list.is_empty() {
                     rpc_card = rpc_card.child(faint("没有通过 chainId 校验的节点。"));
@@ -293,13 +293,7 @@ impl WalletApp {
                                         .items_center()
                                         .gap_2()
                                         .child(faint(format!("{:02}", i + 1)))
-                                        .child(
-                                            div()
-                                                .font_family(theme::MONO_FONT)
-                                                .text_xs()
-                                                .text_color(rgb(theme::TEXT_DIM))
-                                                .child(p.url.clone()),
-                                        ),
+                                        .child(mono_dim(p.url.clone())),
                                 )
                                 .child(
                                     div()
@@ -336,13 +330,7 @@ impl WalletApp {
                                 theme::INPUT_BG
                             }))
                             .child(faint(format!("{:02}", i + 1)))
-                            .child(
-                                div()
-                                    .font_family(theme::MONO_FONT)
-                                    .text_xs()
-                                    .text_color(rgb(theme::TEXT_DIM))
-                                    .child(url.clone()),
-                            )
+                            .child(mono_dim(url.clone()))
                             .when(is_current, |d| {
                                 d.child(badge("当前", theme::ACCENT, theme::WHITE))
                             })
@@ -358,7 +346,9 @@ impl WalletApp {
 
         // ---- Custom tokens card ----
         let custom_tokens = self.service.custom_tokens(chain);
-        let mut token_card = card().child(page_title("自定义 ERC-20 代币")).child(muted(format!(
+        let mut token_card = card()
+            .child(card_title("自定义 ERC-20 代币"))
+            .child(muted(format!(
             "管理 {} 中手动导入的代币。内置代币（如 USDT/USDC）无需添加，可在 EVM 面板的「添加代币」中导入新的合约。",
             chain.short_label()
         )));
@@ -405,13 +395,7 @@ impl WalletApp {
                                             theme::TEXT_DIM,
                                         )),
                                 )
-                                .child(
-                                    div()
-                                        .font_family(theme::MONO_FONT)
-                                        .text_xs()
-                                        .text_color(rgb(theme::TEXT_DIM))
-                                        .child(t.address.clone()),
-                                ),
+                                .child(mono_dim(t.address.clone())),
                         )
                         .child(
                             small_button(
@@ -434,7 +418,7 @@ impl WalletApp {
         // ---- About / data card ----
         let data_dir = self.service.data_dir().display().to_string();
         let about_card = card()
-            .child(page_title("数据与安全"))
+            .child(card_title("数据与安全"))
             .child(
                 surface_box()
                     .child(kv("数据目录", data_dir))
@@ -455,8 +439,7 @@ impl WalletApp {
             .flex()
             .flex_col()
             .gap_4()
-            .child(page_title("设置"))
-            .child(chain_row)
+            .child(page_header("设置", chain_row))
             .child(rpc_card)
             .child(token_card)
             .child(about_card)

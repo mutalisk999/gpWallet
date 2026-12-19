@@ -4,15 +4,16 @@ use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::theme::{Theme, ThemeMode};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use wallet_core::btc::BtcNetwork;
 use wallet_core::evm::chainlist::ProbedRpc;
 use wallet_core::evm::EvmChain;
 use wallet_core::hd::BtcAddressType;
 use wallet_core::history::{ChainKind, SendRecord};
-use wallet_core::service::btc::{BtcAccountDto, BtcAddressBalanceDto, BtcDraft, BtcFeesDto};
-use wallet_core::service::evm::{AssetKind, EvmAssetsDto, EvmDraft, RpcInfoDto};
+use wallet_core::service::btc::{
+    BtcAccountDto, BtcAddressBalanceDto, BtcDraft, BtcFeesDto, BtcPrepared,
+};
+use wallet_core::service::evm::{AssetKind, EvmAssetsDto, EvmDraft, EvmPrepared, RpcInfoDto};
 use wallet_core::service::{WalletPreview, WalletService};
 use wallet_core::WalletError;
 use zeroize::Zeroizing;
@@ -41,6 +42,10 @@ pub(crate) struct CreateFlow {
     pub passphrase: Zeroizing<String>,
     pub step: CreateStep,
     pub confirm_positions: [usize; 3],
+    /// True once the three backup-check words were verified. Going back from
+    /// the password step can then return to the confirm step without forcing
+    /// the user to re-type words that were wiped from the inputs.
+    pub confirmed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,7 +63,7 @@ pub(crate) struct AddTokenState {
 
 #[derive(Clone)]
 pub(crate) struct Notice {
-    pub text: String,
+    pub text: SharedString,
     pub is_error: bool,
 }
 
@@ -85,6 +90,9 @@ pub(crate) struct SendState {
     pub error: Option<String>,
     pub btc_draft: Option<BtcDraft>,
     pub evm_draft: Option<EvmDraft>,
+    /// Signed transaction retained between retries so a retry resends the same bytes.
+    pub btc_prepared: Option<BtcPrepared>,
+    pub evm_prepared: Option<EvmPrepared>,
     pub outcome: Option<SendOutcome>,
     pub busy_label: String,
 }
@@ -132,6 +140,7 @@ pub struct WalletApp {
     pub(crate) btc_fees_err: Option<String>,
     pub(crate) btc_fee_choice: usize,
     pub(crate) btc_seq: u64,
+    pub(crate) btc_fees_seq: u64,
 
     // EVM panel
     pub(crate) evm_chain: EvmChain,
@@ -139,12 +148,16 @@ pub struct WalletApp {
     pub(crate) evm_err: Option<String>,
     pub(crate) evm_loading: bool,
     pub(crate) evm_seq: u64,
+    /// Cached public EVM address of the unlocked wallet (set on unlock).
+    pub(crate) evm_address: Option<String>,
     pub(crate) add_token: Option<AddTokenState>,
+    pub(crate) add_token_seq: u64,
 
     // History
     pub(crate) history: Vec<SendRecord>,
     pub(crate) history_loading: bool,
     pub(crate) history_filter: Option<ChainKind>,
+    pub(crate) history_seq: u64,
 
     // Settings
     pub(crate) settings_chain: EvmChain,
@@ -167,16 +180,28 @@ pub struct WalletApp {
 
 impl WalletApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let service = WalletService::new().unwrap_or_else(|e| {
+        let service = WalletService::new().unwrap_or_else(|platform_error| {
             // Fall back to a local directory if platform dirs are unavailable.
-            let dir = std::env::current_dir()
+            let local_dir = std::env::current_dir()
                 .unwrap_or_default()
                 .join("gpwallet-data");
-            eprintln!("无法定位应用数据目录（{e}），改用 {}", dir.display());
-            WalletService::with_data_dir(dir).expect("初始化钱包服务失败")
+            eprintln!(
+                "无法定位应用数据目录（{platform_error}），改用 {}",
+                local_dir.display()
+            );
+            WalletService::with_data_dir(local_dir).unwrap_or_else(|local_error| {
+                let temp_dir = std::env::temp_dir().join("gpwallet-data");
+                eprintln!(
+                    "无法在当前目录初始化数据目录（{local_error}），改用 {}",
+                    temp_dir.display()
+                );
+                // Last resort: without a core runtime the app cannot function.
+                WalletService::with_data_dir(temp_dir)
+                    .expect("初始化钱包服务失败：无法创建异步运行时")
+            })
         });
 
-        let mut mk = |placeholder: &'static str, masked: bool, cx: &mut Context<Self>| {
+        let mut make_input = |placeholder: &'static str, masked: bool, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 let state = InputState::new(window, cx).placeholder(placeholder);
                 if masked {
@@ -187,35 +212,38 @@ impl WalletApp {
             })
         };
 
-        let passphrase_input = mk(
+        let passphrase_input = make_input(
             "可选：BIP39 passphrase（第 25 词），留空则使用标准助记词",
             true,
             cx,
         );
         let confirm_inputs = [
-            mk("输入单词", false, cx),
-            mk("输入单词", false, cx),
-            mk("输入单词", false, cx),
+            make_input("输入单词", false, cx),
+            make_input("输入单词", false, cx),
+            make_input("输入单词", false, cx),
         ];
-        let create_pw_input = mk("设置本地解锁密码（至少 8 位）", true, cx);
-        let create_pw2_input = mk("再次输入密码", true, cx);
-        let phrase_input = mk("输入 12 或 24 个英文助记词，以空格分隔", false, cx);
-        let import_passphrase_input = mk("可选：BIP39 passphrase（第 25 词）", true, cx);
-        let import_pw_input = mk("设置本地解锁密码（至少 8 位）", true, cx);
-        let import_pw2_input = mk("再次输入密码", true, cx);
-        let unlock_pw_input = mk("输入密码解锁钱包", true, cx);
-        let send_to_input = mk("收款地址", false, cx);
-        let send_amount_input = mk("金额", false, cx);
-        let send_fee_input = mk("自定义费率 (sat/vB)", false, cx);
-        let token_address_input = mk("ERC-20 合约地址（0x 开头的 40 位十六进制）", false, cx);
-        let token_symbol_input = mk(
+        let create_pw_input = make_input("设置本地解锁密码（至少 8 位）", true, cx);
+        let create_pw2_input = make_input("再次输入密码", true, cx);
+        let phrase_input = make_input("输入 12 或 24 个英文助记词，以空格分隔", false, cx);
+        let import_passphrase_input = make_input("可选：BIP39 passphrase（第 25 词）", true, cx);
+        let import_pw_input = make_input("设置本地解锁密码（至少 8 位）", true, cx);
+        let import_pw2_input = make_input("再次输入密码", true, cx);
+        let unlock_pw_input = make_input("输入密码解锁钱包", true, cx);
+        let send_to_input = make_input("收款地址", false, cx);
+        let send_amount_input = make_input("金额", false, cx);
+        let send_fee_input = make_input("自定义费率 (sat/vB)", false, cx);
+        let token_address_input =
+            make_input("ERC-20 合约地址（0x 开头的 40 位十六进制）", false, cx);
+        let token_symbol_input = make_input(
             "可选：代币符号（合约 symbol() 不可用时手动填写）",
             false,
             cx,
         );
-        let custom_rpc_input = mk("自定义 RPC 地址（https://...）", false, cx);
+        let custom_rpc_input = make_input("自定义 RPC 地址（https://...）", false, cx);
 
-        let subs = vec![cx.subscribe_in(
+        // Enter submits the active form, matching the unlock screen's behaviour.
+        let mut subscriptions = Vec::new();
+        subscriptions.push(cx.subscribe_in(
             &unlock_pw_input,
             window,
             |this, _, event: &InputEvent, window, cx| {
@@ -223,7 +251,52 @@ impl WalletApp {
                     this.submit_unlock(window, cx);
                 }
             },
-        )];
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &create_pw2_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.create_submit(window, cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &import_pw2_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.import_submit(window, cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &token_address_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_add_token(window, cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &token_symbol_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_add_token(window, cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &custom_rpc_input,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.settings_set_custom_rpc(cx);
+                }
+            },
+        ));
 
         let has_wallet = service.has_wallet();
         let btc_network = service.selected_btc_network();
@@ -267,15 +340,19 @@ impl WalletApp {
             btc_fees_err: None,
             btc_fee_choice: 1,
             btc_seq: 0,
+            btc_fees_seq: 0,
             evm_chain,
             evm_assets: None,
             evm_err: None,
             evm_loading: false,
             evm_seq: 0,
+            evm_address: None,
             add_token: None,
+            add_token_seq: 0,
             history: Vec::new(),
             history_loading: false,
             history_filter: None,
+            history_seq: 0,
             settings_chain: evm_chain,
             rpc_info: None,
             rpc_probes: None,
@@ -286,7 +363,7 @@ impl WalletApp {
             send_seq: 0,
             notice: None,
             notice_seq: 0,
-            _subscriptions: subs,
+            _subscriptions: subscriptions,
         };
         app.start_poll(cx);
         app
@@ -298,7 +375,7 @@ impl WalletApp {
 
     pub(crate) fn notify_toast(
         &mut self,
-        text: impl Into<String>,
+        text: impl Into<SharedString>,
         is_error: bool,
         cx: &mut Context<Self>,
     ) {
@@ -328,6 +405,31 @@ impl WalletApp {
         self.notify_toast(format!("已复制{label}"), false, cx);
     }
 
+    /// Copy a secret (mnemonic / passphrase) and clear the clipboard after 30s
+    /// if it still holds the same text.
+    pub(crate) fn copy_sensitive(&mut self, text: &str, label: &str, cx: &mut Context<Self>) {
+        widgets::copy_text(cx, text);
+        self.notify_toast(format!("已复制{label}，30 秒后将自动清空剪贴板"), true, cx);
+        // Keep the expected secret zeroized while the 30s cleanup timer runs.
+        let expected = Zeroizing::new(text.to_string());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(30))
+                .await;
+            let _ = this.update(cx, |_, cx| {
+                let still_same = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .map(|t| t == expected.as_str())
+                    .unwrap_or(false);
+                if still_same {
+                    cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn read_input(&self, input: &Entity<InputState>, cx: &App) -> String {
         input.read(cx).value().to_string()
     }
@@ -341,8 +443,24 @@ impl WalletApp {
         input.update(cx, |state, cx| state.set_value("", window, cx));
     }
 
+    /// Clear every input that may hold key material or a password.
+    pub(crate) fn clear_auth_inputs(&self, window: &mut Window, cx: &mut App) {
+        self.clear_input(&self.passphrase_input, window, cx);
+        self.clear_input(&self.phrase_input, window, cx);
+        self.clear_input(&self.import_passphrase_input, window, cx);
+        self.clear_input(&self.create_pw_input, window, cx);
+        self.clear_input(&self.create_pw2_input, window, cx);
+        self.clear_input(&self.import_pw_input, window, cx);
+        self.clear_input(&self.import_pw2_input, window, cx);
+        self.clear_input(&self.unlock_pw_input, window, cx);
+        for input in &self.confirm_inputs {
+            self.clear_input(input, window, cx);
+        }
+    }
+
     /// Called after create/unlock succeeded: load BTC accounts and start refreshing.
-    pub(crate) fn enter_main(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn enter_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_auth_inputs(window, cx);
         self.auth_screen = AuthScreen::Unlock;
         self.create_flow = None;
         self.import_preview = None;
@@ -350,6 +468,7 @@ impl WalletApp {
         self.auth_busy = false;
         self.reset_confirm = false;
         self.tab = Tab::Btc;
+        self.evm_address = self.service.current_evm_address();
         self.load_btc_accounts(cx);
         self.btc_balances = None;
         self.btc_balances_err = None;
@@ -360,7 +479,9 @@ impl WalletApp {
         self.settings_chain = self.evm_chain;
         self.rpc_info = Some(self.service.evm_rpc_info(self.settings_chain));
         self.refresh_btc(cx);
-        self.refresh_history(cx);
+        if self.history.iter().any(|r| r.needs_refresh()) {
+            self.refresh_history(cx);
+        }
         cx.notify();
     }
 
@@ -383,9 +504,13 @@ impl WalletApp {
         self.service.lock();
         // Invalidate any in-flight async responses from the previous session.
         self.btc_seq += 1;
+        self.btc_fees_seq += 1;
         self.evm_seq += 1;
         self.rpc_seq += 1;
         self.send_seq += 1;
+        self.history_seq += 1;
+        self.add_token_seq += 1;
+        self.evm_address = None;
         self.create_flow = None;
         self.import_preview = None;
         self.btc_balances = None;
@@ -399,7 +524,7 @@ impl WalletApp {
         self.auth_busy = false;
         self.reset_confirm = false;
         self.auth_screen = AuthScreen::Unlock;
-        self.clear_input(&self.unlock_pw_input, window, cx);
+        self.clear_auth_inputs(window, cx);
         self.clear_input(&self.send_to_input, window, cx);
         self.clear_input(&self.send_amount_input, window, cx);
         self.clear_input(&self.send_fee_input, window, cx);
@@ -456,14 +581,15 @@ impl WalletApp {
             return;
         }
         let net = self.btc_network;
-        let seq = self.btc_seq;
+        self.btc_fees_seq += 1;
+        let seq = self.btc_fees_seq;
         let task = self.service.btc_fees(net);
         cx.spawn(async move |this, cx| {
             let result = task
                 .await
                 .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
             let _ = this.update(cx, |this, cx| {
-                if this.btc_seq != seq {
+                if this.btc_fees_seq != seq {
                     return;
                 }
                 match result {
@@ -519,6 +645,8 @@ impl WalletApp {
         if !self.service.is_unlocked() {
             return;
         }
+        self.history_seq += 1;
+        let seq = self.history_seq;
         self.history_loading = true;
         let task = self.service.refresh_history();
         cx.spawn(async move |this, cx| {
@@ -526,6 +654,9 @@ impl WalletApp {
                 .await
                 .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
             let _ = this.update(cx, |this, cx| {
+                if this.history_seq != seq {
+                    return;
+                }
                 this.history_loading = false;
                 match result {
                     Ok(list) => this.history = list,
@@ -553,14 +684,17 @@ impl WalletApp {
                     match this.tab {
                         Tab::Btc => this.refresh_btc(cx),
                         Tab::Evm => this.refresh_evm(cx),
-                        Tab::History => this.refresh_history(cx),
+                        Tab::History => {
+                            if this.history.iter().any(|r| r.needs_refresh()) {
+                                this.refresh_history(cx);
+                            }
+                        }
                         Tab::Settings => {}
                     }
-                    if this
-                        .history
-                        .iter()
-                        .any(|r| r.status == wallet_core::history::TxStatus::Pending)
-                    {
+                    // Avoid refreshing history twice when already on the History
+                    // tab, and skip it entirely when nothing is still tracked.
+                    let history_due = this.history.iter().any(|r| r.needs_refresh());
+                    if history_due && this.tab != Tab::History {
                         this.refresh_history(cx);
                     }
                 })
@@ -572,11 +706,71 @@ impl WalletApp {
         .detach();
     }
 
-    fn render_notice(&self, notice: Notice) -> impl IntoElement {
+    /// Global keyboard shortcut handling (Escape closes overlays when not busy).
+    pub(crate) fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.is_held {
+            return;
+        }
+        let m = &event.keystroke.modifiers;
+        if m.control || m.alt || m.platform {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        if key == "enter" {
+            // Enter in one of the send form's text inputs advances to the
+            // preview step (never broadcasts). Focused buttons handle
+            // Enter/Space themselves via GPUI keyboard activation, so only
+            // intercept Enter when focus is inside one of these inputs.
+            let on_send_input = self.send.is_some()
+                && [
+                    &self.send_to_input,
+                    &self.send_amount_input,
+                    &self.send_fee_input,
+                ]
+                .iter()
+                .any(|input| input.read(cx).focus_handle(cx).is_focused(window));
+            if on_send_input {
+                if let Some(s) = &self.send {
+                    if !s.busy
+                        && s.outcome.is_none()
+                        && s.btc_draft.is_none()
+                        && s.evm_draft.is_none()
+                    {
+                        self.send_preview_click(cx);
+                        cx.stop_propagation();
+                    }
+                }
+            }
+            return;
+        }
+        if key != "escape" {
+            return;
+        }
+        if let Some(add) = &self.add_token {
+            if add.busy {
+                return;
+            }
+            self.close_add_token(cx);
+            cx.stop_propagation();
+        } else if self.send.is_some() {
+            if self.send.as_ref().map(|s| s.busy).unwrap_or(false) {
+                return;
+            }
+            self.close_send(window, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    fn render_notice(&self, notice: &Notice) -> impl IntoElement {
         let (bg, border, fg) = if notice.is_error {
-            (theme::DANGER_SOFT, 0x6e2b2b, 0xffb4ae)
+            (theme::DANGER_SOFT, theme::DANGER_BORDER, theme::DANGER_TEXT)
         } else {
-            (theme::GREEN_SOFT, 0x1f5a33, 0xb7f0c8)
+            (theme::GREEN_SOFT, theme::GREEN_BORDER, theme::GREEN_TEXT)
         };
         div()
             .absolute()
@@ -589,9 +783,10 @@ impl WalletApp {
             .border_1()
             .border_color(rgb(border))
             .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(fg))
             .shadow_lg()
-            .child(notice.text)
+            .child(notice.text.clone())
     }
 }
 
@@ -608,7 +803,7 @@ impl Render for WalletApp {
             }
         };
 
-        div()
+        let mut root = div()
             .relative()
             .flex()
             .flex_col()
@@ -617,8 +812,12 @@ impl Render for WalletApp {
             .text_color(rgb(theme::TEXT))
             .font_family(theme::FONT)
             .text_sm()
-            .child(body)
-            .when_some(self.notice.clone(), |d, n| d.child(self.render_notice(n)))
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .child(body);
+        if let Some(notice) = &self.notice {
+            root = root.child(self.render_notice(notice));
+        }
+        root
     }
 }
 
@@ -633,6 +832,7 @@ pub fn run() {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(1000.), px(680.))),
                     ..Default::default()
                 },
                 cx,

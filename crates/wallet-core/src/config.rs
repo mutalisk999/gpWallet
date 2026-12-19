@@ -10,6 +10,9 @@ use crate::evm::{EvmChain, TokenInfo};
 use crate::storage;
 
 const SETTINGS_VERSION: u32 = 1;
+/// Maximum number of user-imported ERC-20 tokens per chain. Bounds the number
+/// of concurrent `balanceOf` calls each asset refresh fans out to the RPC.
+pub const MAX_CUSTOM_TOKENS_PER_CHAIN: usize = 50;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChainlistCache {
@@ -74,18 +77,21 @@ impl Settings {
 
     /// Candidate RPC URLs for a chain: cached chainlist entries followed by fallbacks.
     pub fn rpc_candidates(&self, chain: EvmChain) -> Vec<String> {
+        // HashSet keeps deduplication O(n) instead of scanning the output list
+        // for every chainlist entry (this runs on the UI thread in settings).
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
         let mut out: Vec<String> = Vec::new();
         if let Some(cache) = &self.chainlist_cache {
             if let Some(urls) = cache.data.rpcs.get(&chain.chain_id()) {
                 for u in urls {
-                    if !out.contains(u) {
+                    if seen.insert(u.as_str()) {
                         out.push(u.clone());
                     }
                 }
             }
         }
         for u in chain.fallback_rpcs() {
-            if !out.contains(&u.to_string()) {
+            if seen.insert(u) {
                 out.push(u.to_string());
             }
         }
@@ -110,8 +116,18 @@ impl Settings {
         if self.custom_tokens.iter().any(|t| t.key() == key) {
             return false;
         }
+        if self.custom_token_count(token.chain) >= MAX_CUSTOM_TOKENS_PER_CHAIN {
+            return false;
+        }
         self.custom_tokens.push(token);
         true
+    }
+
+    pub fn custom_token_count(&self, chain: EvmChain) -> usize {
+        self.custom_tokens
+            .iter()
+            .filter(|t| t.chain == chain)
+            .count()
     }
 
     pub fn remove_custom_token(&mut self, chain: EvmChain, address: &str) -> bool {
@@ -142,9 +158,11 @@ mod tests {
     fn save_and_load_roundtrip_including_rpc_and_tokens() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
-        let mut s = Settings::default();
-        s.selected_btc_network = Some(BtcNetwork::Testnet4);
-        s.selected_evm_chain = Some(EvmChain::BscTestnet);
+        let mut s = Settings {
+            selected_btc_network: Some(BtcNetwork::Testnet4),
+            selected_evm_chain: Some(EvmChain::BscTestnet),
+            ..Settings::default()
+        };
         s.selected_rpc
             .insert(EvmChain::BscTestnet, "https://rpc.example.com".into());
         s.custom_rpc

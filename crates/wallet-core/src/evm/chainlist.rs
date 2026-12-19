@@ -43,9 +43,11 @@ pub struct ChainlistData {
 }
 
 /// Returns true for HTTPS URLs that are usable without a user-supplied API key.
+/// Parses the URL so userinfo (`user:pass@host`), missing hosts and other
+/// non-HTTP schemes are rejected rather than matched by string prefix.
 pub fn is_usable_rpc_url(url: &str) -> bool {
     let u = url.trim();
-    if !u.starts_with("https://") || u.len() > 300 {
+    if u.is_empty() || u.len() > 300 || u.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return false;
     }
     let lower = u.to_ascii_lowercase();
@@ -56,11 +58,16 @@ pub fn is_usable_rpc_url(url: &str) -> bool {
     {
         return false;
     }
-    if u.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    let Ok(parsed) = reqwest::Url::parse(u) else {
         return false;
-    }
-    let rest = &u["https://".len()..];
-    !rest.is_empty() && !rest.starts_with('/')
+    };
+    parsed.scheme() == "https"
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed
+            .host_str()
+            .map(|host| !host.is_empty())
+            .unwrap_or(false)
 }
 
 /// Parse a raw chainlist `rpcs.json` payload, keeping only the requested chains.
@@ -122,12 +129,28 @@ pub struct ProbedRpc {
     pub latency_ms: u64,
 }
 
+/// Whether an RPC URL may be probed: HTTPS, or plain HTTP only on the exact
+/// loopback hosts `localhost` / `127.0.0.1` (parsed, never prefix-matched).
+fn probe_url_allowed(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    match parsed.scheme() {
+        "https" => is_usable_rpc_url(url),
+        "http" => matches!(host, "localhost" | "127.0.0.1"),
+        _ => false,
+    }
+}
+
 /// Send `eth_chainId` to a single RPC. Returns latency in ms when the chainId matches.
 pub async fn probe_rpc(http: &reqwest::Client, url: &str, expected_chain_id: u64) -> Option<u64> {
-    if !is_usable_rpc_url(url)
-        && !url.starts_with("http://127.0.0.1")
-        && !url.starts_with("http://localhost")
-    {
+    if !probe_url_allowed(url) {
         return None;
     }
     let body = serde_json::json!({
@@ -218,6 +241,10 @@ mod tests {
         assert!(!is_usable_rpc_url("https://a.example.com/${KEY}"));
         assert!(!is_usable_rpc_url("https://a.example.com/ apikey=x"));
         assert!(!is_usable_rpc_url("https://"));
+        assert!(!is_usable_rpc_url("https://user:pass@a.example.com"));
+        assert!(!is_usable_rpc_url("https://user@a.example.com"));
+        assert!(!is_usable_rpc_url("ftp://a.example.com"));
+        assert!(!is_usable_rpc_url(""));
     }
 
     #[tokio::test]
@@ -244,6 +271,17 @@ mod tests {
         let http = reqwest::Client::new();
         assert!(probe_rpc(&http, &ok.uri(), 1).await.is_some());
         assert!(probe_rpc(&http, &wrong.uri(), 1).await.is_none());
+
+        // Prefix / userinfo tricks around localhost must be rejected before any request.
+        assert!(probe_rpc(&http, "http://localhost.invalid", 1)
+            .await
+            .is_none());
+        assert!(probe_rpc(&http, "http://127.0.0.1.invalid", 1)
+            .await
+            .is_none());
+        assert!(probe_rpc(&http, "http://localhost:80@127.0.0.1.invalid", 1)
+            .await
+            .is_none());
 
         // Local mock servers use http://127.0.0.1, which probe_rpc allows explicitly.
         let candidates = vec![ok.uri(), wrong.uri(), "https://127.0.0.1:1".to_string()];

@@ -152,10 +152,7 @@ pub fn build_signed_tx(
                     .insert(pk, input.key_source.clone());
             }
             BtcAddressType::P2tr => {
-                let internal_bytes = input
-                    .derived
-                    .internal_key
-                    .ok_or_else(|| WalletError::Crypto)?;
+                let internal_bytes = input.derived.internal_key.ok_or(WalletError::Crypto)?;
                 let xonly =
                     XOnlyPublicKey::from_slice(&internal_bytes).map_err(|_| WalletError::Crypto)?;
                 psbt_in.tap_internal_key = Some(xonly);
@@ -206,8 +203,8 @@ pub fn build_signed_tx(
                     .partial_sigs
                     .iter()
                     .next()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .ok_or_else(|| WalletError::other("P2PKH 输入缺少签名".to_string()))?;
+                    .map(|(k, v)| (*k, *v))
+                    .ok_or_else(|| WalletError::other("P2TR 输入缺少签名".to_string()))?;
                 let script_sig = Builder::new()
                     .push_slice(push_bytes(sig.to_vec())?)
                     .push_slice(push_bytes(pk.to_bytes())?)
@@ -222,7 +219,7 @@ pub fn build_signed_tx(
                     .partial_sigs
                     .iter()
                     .next()
-                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .map(|(k, v)| (*k, *v))
                     .ok_or_else(|| WalletError::other("SegWit 输入缺少签名".to_string()))?;
                 let mut witness = Witness::new();
                 witness.push(sig.to_vec());
@@ -269,10 +266,13 @@ pub fn build_signed_tx(
         .extract_tx()
         .map_err(|e| WalletError::other(format!("提取已签名交易失败：{e}")))?;
 
-    debug_assert!(tx
+    if tx
         .input
         .iter()
-        .all(|i| !i.witness.is_empty() || !i.script_sig.is_empty()));
+        .any(|i| i.witness.is_empty() && i.script_sig.is_empty())
+    {
+        return Err(WalletError::other("签名结果缺少输入签名"));
+    }
 
     let txid = tx.compute_txid().to_string();
     let raw_hex = bitcoin::consensus::encode::serialize_hex(&tx);

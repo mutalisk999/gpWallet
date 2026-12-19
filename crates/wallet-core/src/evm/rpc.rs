@@ -67,18 +67,48 @@ pub struct EvmRpc {
     provider: RootProvider<Ethereum>,
 }
 
+/// Parse and validate an RPC URL.
+///
+/// Only `https://` URLs are accepted, with a single exception for local
+/// development nodes: plain `http://` is allowed only when the parsed host is
+/// exactly `localhost` or `127.0.0.1` (not a prefix match such as
+/// `localhost.evil.com`, and never a deceptive `user@host` form).
+pub fn parse_rpc_url(url: &str) -> Result<Url> {
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 300
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(WalletError::InvalidData("RPC 地址无效".into()));
+    }
+    let parsed =
+        Url::parse(trimmed).map_err(|e| WalletError::InvalidData(format!("RPC 地址无效：{e}")))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(WalletError::InvalidData(
+            "RPC 地址不能包含用户名或密码".into(),
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| WalletError::InvalidData("RPC 地址缺少主机名".into()))?;
+    let allowed = match parsed.scheme() {
+        "https" => true,
+        "http" => matches!(host, "localhost" | "127.0.0.1"),
+        _ => false,
+    };
+    if !allowed {
+        return Err(WalletError::InvalidData(
+            "RPC 地址必须以 https:// 开头（本地测试仅允许 http://localhost 或 http://127.0.0.1）"
+                .into(),
+        ));
+    }
+    Ok(parsed)
+}
+
 impl EvmRpc {
     pub fn new(chain: EvmChain, url: &str) -> Result<Self> {
         let trimmed = url.trim();
-        let is_local =
-            trimmed.starts_with("http://127.0.0.1") || trimmed.starts_with("http://localhost");
-        if !(trimmed.starts_with("https://") || is_local) {
-            return Err(WalletError::InvalidData(
-                "RPC 地址必须以 https:// 开头".into(),
-            ));
-        }
-        let parsed = Url::parse(trimmed)
-            .map_err(|e| WalletError::InvalidData(format!("RPC 地址无效：{e}")))?;
+        let parsed = parse_rpc_url(trimmed)?;
         Ok(Self {
             chain,
             url: trimmed.to_string(),
@@ -217,14 +247,26 @@ impl EvmRpc {
     pub async fn send_raw_transaction(&self, raw: &[u8]) -> Result<String> {
         let pending = wait(self.provider.send_raw_transaction(raw))
             .await?
-            .map_err(|e| {
-                let mapped = map_rpc_error(e);
-                match mapped {
-                    WalletError::InsufficientFunds(m) => WalletError::InsufficientFunds(m),
-                    other => WalletError::Broadcast(other.to_string()),
-                }
+            .map_err(|e| match map_rpc_error(e) {
+                WalletError::InsufficientFunds(m) => WalletError::InsufficientFunds(m),
+                WalletError::Broadcast(m) => WalletError::Broadcast(m),
+                WalletError::Network(m) => WalletError::Network(m),
+                other => WalletError::Broadcast(other.to_string()),
             })?;
         Ok(format!("0x{}", hex::encode(pending.tx_hash().as_slice())))
+    }
+
+    /// Returns true when the node already knows this transaction (mempool or mined).
+    /// Used to disambiguate broadcast failures such as timeouts after the node
+    /// accepted the raw transaction.
+    pub async fn transaction_exists(&self, txid: &str) -> bool {
+        let Ok(hash) = txid.parse::<B256>() else {
+            return false;
+        };
+        matches!(
+            wait(self.provider.get_transaction_by_hash(hash)).await,
+            Ok(Ok(Some(_)))
+        )
     }
 
     pub async fn receipt(&self, txid: &str) -> Result<Option<ReceiptInfo>> {
@@ -246,5 +288,37 @@ impl EvmRpc {
         wait(self.provider.get_block_number())
             .await?
             .map_err(map_rpc_error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rpc_url_validation_uses_parsed_host() {
+        assert!(parse_rpc_url("https://eth.example.com/v1").is_ok());
+        assert!(parse_rpc_url("https://rpc.example.com:8545").is_ok());
+        assert!(parse_rpc_url("http://localhost:8545").is_ok());
+        assert!(parse_rpc_url("http://127.0.0.1:8545/path").is_ok());
+
+        // Prefix / userinfo tricks must be rejected.
+        assert!(parse_rpc_url("http://localhost.evil.example").is_err());
+        assert!(parse_rpc_url("http://127.0.0.1.evil.example").is_err());
+        assert!(parse_rpc_url("http://localhost:80@evil.example").is_err());
+        assert!(parse_rpc_url("http://127.0.0.1@evil.example").is_err());
+        assert!(parse_rpc_url("http://evil.example").is_err());
+        assert!(parse_rpc_url("https://user:pass@rpc.example.com").is_err());
+        assert!(parse_rpc_url("wss://rpc.example.com").is_err());
+        assert!(parse_rpc_url("https://").is_err());
+        assert!(parse_rpc_url("").is_err());
+        assert!(parse_rpc_url("https://rpc.example.com/a b").is_err());
+
+        // EvmRpc::new enforces the same rules.
+        let chain = EvmChain::EthSepolia;
+        assert!(EvmRpc::new(chain, "http://localhost.evil.example").is_err());
+        assert!(EvmRpc::new(chain, "https://user@rpc.example.com").is_err());
+        assert!(EvmRpc::new(chain, "https://rpc.example.com").is_ok());
+        assert!(EvmRpc::new(chain, "http://127.0.0.1:8545").is_ok());
     }
 }

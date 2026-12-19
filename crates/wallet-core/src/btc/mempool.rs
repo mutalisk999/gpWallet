@@ -68,20 +68,27 @@ pub struct MempoolClient {
 }
 
 impl MempoolClient {
-    pub fn new(base: impl Into<String>) -> Self {
+    pub fn new(base: impl Into<String>) -> Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
             .connect_timeout(Duration::from_secs(8))
             .user_agent("gpWallet/0.1")
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .map_err(|e| WalletError::other(format!("初始化网络客户端失败：{e}")))?;
+        Ok(Self::with_client(base, http))
+    }
+
+    /// Build a client that reuses a shared `reqwest::Client` (connection pool
+    /// and TLS configuration), instead of constructing one per request.
+    pub fn with_client(base: impl Into<String>, http: reqwest::Client) -> Self {
         Self {
             http,
             base: base.into().trim_end_matches('/').to_string(),
         }
     }
 
-    pub fn for_network(network: BtcNetwork) -> Self {
+    #[allow(dead_code)]
+    pub fn for_network(network: BtcNetwork) -> Result<Self> {
         Self::new(network.api_base())
     }
 
@@ -134,11 +141,35 @@ impl MempoolClient {
         Ok(hex)
     }
 
-    pub async fn tx_status(&self, txid: &str) -> Result<TxStatus> {
+    /// Fetch tx status; returns `Ok(None)` when mempool.space reports 404
+    /// (the transaction is neither in the mempool nor mined).
+    pub async fn tx_status_opt(&self, txid: &str) -> Result<Option<TxStatus>> {
         if !valid_txid(txid) {
             return Err(WalletError::InvalidData("交易 ID 格式无效".into()));
         }
-        self.get_json(&format!("/tx/{txid}/status")).await
+        let url = format!("{}/tx/{txid}/status", self.base);
+        let resp = self.http.get(&url).send().await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if status.as_u16() == 404 {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(WalletError::Network(format!(
+                "mempool.space 返回 HTTP {}：{}",
+                status.as_u16(),
+                truncate(&text, 160)
+            )));
+        }
+        serde_json::from_str::<TxStatus>(&text)
+            .map(Some)
+            .map_err(|e| WalletError::InvalidData(format!("mempool.space 响应无法解析：{e}")))
+    }
+
+    pub async fn tx_status(&self, txid: &str) -> Result<TxStatus> {
+        self.tx_status_opt(txid)
+            .await?
+            .ok_or_else(|| WalletError::Network("mempool.space 返回 HTTP 404：交易不存在".into()))
     }
 
     /// Current chain tip height (used to compute confirmations).
@@ -205,7 +236,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn client(server: &MockServer) -> MempoolClient {
-        MempoolClient::new(server.uri())
+        MempoolClient::new(server.uri()).unwrap()
     }
 
     #[tokio::test]
@@ -293,5 +324,19 @@ mod tests {
         assert_eq!(st.block_height, Some(42));
         assert_eq!(c.tx_hex(&txid).await.unwrap(), "02000000");
         assert!(c.tx_status("../../etc").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn tx_status_opt_returns_none_on_404() {
+        let server = MockServer::start().await;
+        let txid = "e".repeat(64);
+        Mock::given(method("GET"))
+            .and(path(format!("/tx/{txid}/status")))
+            .respond_with(ResponseTemplate::new(404).set_body_string("Transaction not found"))
+            .mount(&server)
+            .await;
+        let c = client(&server);
+        assert!(c.tx_status_opt(&txid).await.unwrap().is_none());
+        assert!(c.tx_status(&txid).await.is_err());
     }
 }

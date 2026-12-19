@@ -32,8 +32,33 @@ pub(crate) struct UnlockedWallet {
     pub(crate) evm_address: String,
 }
 
+/// Wrapper around the tokio runtime that always shuts down in the background
+/// on drop. `Runtime::drop` panics when it runs inside an async context, which
+/// can happen when the last `Arc<Inner>` is released by an in-flight task on a
+/// worker thread; `shutdown_background` is safe from any thread.
+pub(crate) struct CoreRuntime(Option<tokio::runtime::Runtime>);
+
+impl CoreRuntime {
+    fn spawn<F>(&self, fut: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        if let Some(rt) = &self.0 {
+            rt.spawn(fut);
+        }
+    }
+}
+
+impl Drop for CoreRuntime {
+    fn drop(&mut self) {
+        if let Some(rt) = self.0.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
 pub(crate) struct Inner {
-    pub(crate) runtime: tokio::runtime::Runtime,
+    pub(crate) runtime: CoreRuntime,
     pub(crate) http: reqwest::Client,
     pub(crate) keystore_path: PathBuf,
     pub(crate) settings_path: PathBuf,
@@ -41,7 +66,13 @@ pub(crate) struct Inner {
     pub(crate) wallet: SyncMutex<Option<UnlockedWallet>>,
     pub(crate) settings: SyncMutex<Settings>,
     pub(crate) history: SyncMutex<History>,
+    /// Serializes settings writes so an older snapshot can never overwrite a newer one.
+    pub(crate) settings_persist_lock: SyncMutex<()>,
+    /// Serializes history writes so an older snapshot can never overwrite a newer one.
+    pub(crate) history_persist_lock: SyncMutex<()>,
     pub(crate) evm_send_lock: AsyncMutex<()>,
+    /// Test-only override for the mempool.space API base URL.
+    pub(crate) mempool_base_override: SyncMutex<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -50,7 +81,7 @@ pub struct WalletService {
 }
 
 /// Address preview shown during import before saving the wallet.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WalletPreview {
     pub evm_address: String,
     pub btc_p2wpkh_mainnet: String,
@@ -76,7 +107,7 @@ impl WalletService {
             .timeout(Duration::from_secs(45))
             .user_agent("gpWallet/0.1")
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .map_err(|e| WalletError::other(format!("初始化网络客户端失败：{e}")))?;
 
         let keystore_path = data_dir.join("keystore.json");
         let settings_path = data_dir.join("settings.json");
@@ -86,7 +117,7 @@ impl WalletService {
 
         Ok(Self {
             inner: Arc::new(Inner {
-                runtime,
+                runtime: CoreRuntime(Some(runtime)),
                 http,
                 keystore_path,
                 settings_path,
@@ -94,9 +125,83 @@ impl WalletService {
                 wallet: SyncMutex::new(None),
                 settings: SyncMutex::new(settings),
                 history: SyncMutex::new(history),
+                settings_persist_lock: SyncMutex::new(()),
+                history_persist_lock: SyncMutex::new(()),
                 evm_send_lock: AsyncMutex::new(()),
+                mempool_base_override: SyncMutex::new(None),
             }),
         })
+    }
+
+    // -----------------------------------------------------------------
+    // Persistence & shared HTTP client
+    // -----------------------------------------------------------------
+
+    /// Persist settings on a blocking worker thread. The settings lock is only
+    /// held long enough to clone a snapshot, and `settings_persist_lock`
+    /// guarantees snapshots are written in lock order (never an older one last).
+    pub(crate) async fn persist_settings_serialized(&self) -> Result<()> {
+        let inner = self.inner.clone();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let _guard = inner.settings_persist_lock.lock();
+            let snapshot = inner.settings.lock().clone();
+            snapshot.save(&inner.settings_path)
+        })
+        .await
+        .map_err(|e| WalletError::other(format!("保存设置后台任务失败：{e}")))?
+    }
+
+    /// Persist settings, logging (not hiding) I/O failures. Settings are
+    /// non-critical state, so callers do not abort the user action when saving fails.
+    pub(crate) async fn persist_settings_logged(&self) {
+        if let Err(e) = self.persist_settings_serialized().await {
+            eprintln!("保存设置失败：{e}");
+        }
+    }
+
+    /// Schedule settings persistence on the core runtime (for sync UI callers).
+    pub(crate) fn schedule_persist_settings(&self) {
+        let svc = self.clone();
+        drop(self.spawn_task(async move {
+            svc.persist_settings_logged().await;
+            Ok(())
+        }));
+    }
+
+    /// Persist the local send history on a blocking worker thread. Cloning the
+    /// snapshot inside `history_persist_lock` ensures concurrent writers can
+    /// never persist an older snapshot after a newer one. Failures are logged:
+    /// the transaction was already broadcast, so the send result still stands.
+    pub(crate) async fn persist_history_serialized(&self) {
+        let inner = self.inner.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let _guard = inner.history_persist_lock.lock();
+            let snapshot = inner.history.lock().clone();
+            snapshot.save(&inner.history_path)
+        })
+        .await;
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => eprintln!("保存发送记录失败：{e}"),
+            Err(e) => eprintln!("保存发送记录后台任务失败：{e}"),
+        }
+    }
+
+    /// Mempool.space client for `network`, reusing the shared HTTP client
+    /// (connection pool / TLS config) instead of building a new one per request.
+    pub(crate) fn mempool_client(&self, network: BtcNetwork) -> crate::btc::MempoolClient {
+        let base = self
+            .inner
+            .mempool_base_override
+            .lock()
+            .clone()
+            .unwrap_or_else(|| network.api_base().to_string());
+        crate::btc::MempoolClient::with_client(base, self.inner.http.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_mempool_base_override(&self, base: Option<String>) {
+        *self.inner.mempool_base_override.lock() = base;
     }
 
     pub fn data_dir(&self) -> PathBuf {
@@ -116,7 +221,9 @@ impl WalletService {
         let (tx, rx) = oneshot::channel();
         self.inner.runtime.spawn(async move {
             let result = fut.await;
-            let _ = tx.send(result);
+            if tx.send(result).is_err() {
+                // Receiver dropped: the caller cancelled or its window closed.
+            }
         });
         rx
     }
@@ -183,21 +290,26 @@ impl WalletService {
 
     /// Create or import a wallet: validates the mnemonic, writes the encrypted
     /// keystore, then unlocks the wallet in memory.
+    ///
+    /// Refuses to overwrite an existing keystore so a wallet can never be
+    /// clobbered accidentally; callers must use `reset_wallet` first.
     pub fn create_wallet(
         &self,
-        mnemonic: String,
-        passphrase: String,
-        password: String,
+        mnemonic: Zeroizing<String>,
+        passphrase: Zeroizing<String>,
+        password: Zeroizing<String>,
     ) -> Task<()> {
         let inner = self.inner.clone();
         self.spawn_task(async move {
-            let mnemonic = Zeroizing::new(mnemonic);
-            let passphrase = Zeroizing::new(passphrase);
-            let password = Zeroizing::new(password);
             let path = inner.keystore_path.clone();
             let unlocked = tokio::task::spawn_blocking(move || -> Result<UnlockedWallet> {
+                if keystore::keystore_exists(&path) {
+                    return Err(WalletError::InvalidData(
+                        "已存在本地钱包，请先解锁或重置钱包".into(),
+                    ));
+                }
                 let parsed = mnemonic::validate(&mnemonic)?;
-                let normalized = mnemonic::normalize(&mnemonic);
+                let normalized = Zeroizing::new(mnemonic::normalize(&mnemonic));
                 let seed = mnemonic::seed(&parsed, &passphrase);
                 keystore::create_keystore(&path, &normalized, &passphrase, &password)?;
                 let evm_secret = hd::derive_evm_secret(&seed)?;
@@ -216,10 +328,9 @@ impl WalletService {
     }
 
     /// Unlock an existing keystore with the local password.
-    pub fn unlock(&self, password: String) -> Task<()> {
+    pub fn unlock(&self, password: Zeroizing<String>) -> Task<()> {
         let inner = self.inner.clone();
         self.spawn_task(async move {
-            let password = Zeroizing::new(password);
             let path = inner.keystore_path.clone();
             let unlocked = tokio::task::spawn_blocking(move || -> Result<UnlockedWallet> {
                 let decrypted = keystore::unlock_keystore(&path, &password)?;
@@ -265,9 +376,11 @@ impl WalletService {
     }
 
     pub fn set_selected_btc_network(&self, network: BtcNetwork) {
-        let mut s = self.inner.settings.lock();
-        s.selected_btc_network = Some(network);
-        let _ = s.save(&self.inner.settings_path);
+        {
+            let mut s = self.inner.settings.lock();
+            s.selected_btc_network = Some(network);
+        }
+        self.schedule_persist_settings();
     }
 
     pub fn selected_evm_chain(&self) -> EvmChain {
@@ -279,9 +392,11 @@ impl WalletService {
     }
 
     pub fn set_selected_evm_chain(&self, chain: EvmChain) {
-        let mut s = self.inner.settings.lock();
-        s.selected_evm_chain = Some(chain);
-        let _ = s.save(&self.inner.settings_path);
+        {
+            let mut s = self.inner.settings.lock();
+            s.selected_evm_chain = Some(chain);
+        }
+        self.schedule_persist_settings();
     }
 
     pub fn custom_tokens(&self, chain: EvmChain) -> Vec<TokenInfo> {
@@ -332,14 +447,30 @@ mod tests {
         assert!(!svc.is_unlocked());
 
         // Invalid mnemonic does not create a keystore.
-        assert!(
-            run(svc.create_wallet("bad words".into(), String::new(), "password123".into()))
-                .is_err()
-        );
+        assert!(run(svc.create_wallet(
+            Zeroizing::new("bad words".to_string()),
+            Zeroizing::new(String::new()),
+            Zeroizing::new("password123".to_string()),
+        ))
+        .is_err());
         assert!(!svc.has_wallet());
 
-        run(svc.create_wallet(PHRASE.into(), String::new(), "password123".into())).unwrap();
+        run(svc.create_wallet(
+            Zeroizing::new(PHRASE.to_string()),
+            Zeroizing::new(String::new()),
+            Zeroizing::new("password123".to_string()),
+        ))
+        .unwrap();
         assert!(svc.has_wallet());
+        assert!(svc.is_unlocked());
+
+        // A second create must not overwrite the existing keystore.
+        assert!(run(svc.create_wallet(
+            Zeroizing::new(PHRASE.to_string()),
+            Zeroizing::new(String::new()),
+            Zeroizing::new("another-password".to_string()),
+        ))
+        .is_err());
         assert!(svc.is_unlocked());
 
         let accounts = svc.btc_accounts(BtcNetwork::Mainnet).unwrap();
@@ -355,10 +486,10 @@ mod tests {
         assert!(!svc.is_unlocked());
         assert!(matches!(svc.seed_snapshot(), Err(WalletError::Locked)));
 
-        assert!(run(svc.unlock("wrong-password".into())).is_err());
+        assert!(run(svc.unlock(Zeroizing::new("wrong-password".to_string()))).is_err());
         assert!(!svc.is_unlocked());
 
-        run(svc.unlock("password123".into())).unwrap();
+        run(svc.unlock(Zeroizing::new("password123".to_string()))).unwrap();
         assert!(svc.is_unlocked());
         let (_, evm_addr2) = svc.evm_secret_snapshot().unwrap();
         assert_eq!(evm_addr2, evm_addr);
@@ -368,7 +499,7 @@ mod tests {
         let svc2 = WalletService::with_data_dir(dir.path().to_path_buf()).unwrap();
         assert!(svc2.has_wallet());
         assert!(!svc2.is_unlocked());
-        run(svc2.unlock("password123".into())).unwrap();
+        run(svc2.unlock(Zeroizing::new("password123".to_string()))).unwrap();
         assert_eq!(
             svc2.btc_accounts(BtcNetwork::Mainnet).unwrap()[2].address,
             "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
@@ -383,15 +514,51 @@ mod tests {
     fn settings_selection_persists() {
         let dir = tempfile::tempdir().unwrap();
         let svc = WalletService::with_data_dir(dir.path().to_path_buf()).unwrap();
-        // EvmChain::ALL is a slice constant; iterate over it directly.
-        let first = EvmChain::ALL[0];
         assert_eq!(svc.selected_evm_chain(), EvmChain::EthMainnet);
         svc.set_selected_evm_chain(EvmChain::BscTestnet);
         svc.set_selected_btc_network(BtcNetwork::Testnet4);
-        drop(svc);
-        let svc2 = WalletService::with_data_dir(dir.path().to_path_buf()).unwrap();
-        assert_eq!(svc2.selected_evm_chain(), EvmChain::BscTestnet);
-        assert_eq!(svc2.selected_btc_network(), BtcNetwork::Testnet4);
-        let _ = first;
+        // Persistence is scheduled asynchronously on the core runtime.
+        let settings_path = dir.path().join("settings.json");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let loaded = Settings::load(&settings_path);
+            if loaded.selected_evm_chain == Some(EvmChain::BscTestnet)
+                && loaded.selected_btc_network == Some(BtcNetwork::Testnet4)
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "settings were not persisted in time"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn evm_add_custom_token_enforces_per_chain_cap() {
+        use crate::config::MAX_CUSTOM_TOKENS_PER_CHAIN;
+        use crate::evm::TokenInfo;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        for i in 0..MAX_CUSTOM_TOKENS_PER_CHAIN {
+            assert!(settings.add_custom_token(TokenInfo {
+                chain: EvmChain::BscTestnet,
+                address: format!("0x{:040x}", i + 1),
+                symbol: format!("T{i}"),
+                decimals: 18,
+                builtin: false,
+            }));
+        }
+        settings.save(&dir.path().join("settings.json")).unwrap();
+        let svc = WalletService::with_data_dir(dir.path().to_path_buf()).unwrap();
+        let err = run(svc.evm_add_custom_token(
+            EvmChain::BscTestnet,
+            format!("0x{}", "ab".repeat(20)),
+            Some("OVER".into()),
+        ))
+        .unwrap_err();
+        assert!(err.to_string().contains("上限"));
     }
 }

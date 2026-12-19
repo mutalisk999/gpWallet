@@ -14,9 +14,9 @@ fn live_readonly_smoke() {
     let dir = tempfile::tempdir().unwrap();
     let svc = WalletService::with_data_dir(dir.path().to_path_buf()).unwrap();
     futures::executor::block_on(svc.create_wallet(
-        PHRASE.into(),
-        String::new(),
-        "password123".into(),
+        zeroize::Zeroizing::new(PHRASE.to_string()),
+        zeroize::Zeroizing::new(String::new()),
+        zeroize::Zeroizing::new("password123".to_string()),
     ))
     .unwrap()
     .unwrap();
@@ -39,7 +39,7 @@ fn live_readonly_smoke() {
         let assets = futures::executor::block_on(svc.evm_refresh_assets(chain))
             .unwrap()
             .unwrap();
-        assert!(assets.assets.len() >= 1);
+        assert!(!assets.assets.is_empty());
         println!(
             "EVM {} rpc={} assets={:?}",
             chain.short_label(),

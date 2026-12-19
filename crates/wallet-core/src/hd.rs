@@ -177,7 +177,7 @@ pub fn derive_btc_address(
     let pubkey_bytes = cpk.to_bytes();
 
     let (address, redeem_script, internal_key) = match kind {
-        BtcAddressType::P2pkh => (Address::p2pkh(&cpk, network), None, None),
+        BtcAddressType::P2pkh => (Address::p2pkh(cpk, network), None, None),
         BtcAddressType::P2shP2wpkh => {
             let redeem = Address::p2wpkh(&cpk, network).script_pubkey().to_bytes();
             (Address::p2shwpkh(&cpk, network), Some(redeem), None)

@@ -42,8 +42,8 @@ pub struct BtcFeesDto {
     pub minimum: u64,
 }
 
-/// Parameters of a BTC send preview; passed back to `btc_send` after confirmation.
-/// The transaction is rebuilt from fresh UTXO data on send.
+/// Parameters of a BTC send preview; passed to `btc_prepare_send` after confirmation.
+/// Coin selection is re-run from fresh UTXO data and must match this draft.
 #[derive(Clone, Debug)]
 pub struct BtcDraft {
     pub network: BtcNetwork,
@@ -65,6 +65,24 @@ pub struct BtcSendResult {
     pub change_sat: u64,
     pub vsize: u64,
     pub explorer_url: String,
+}
+
+/// A fully built and signed BTC transaction ready to broadcast.
+///
+/// Kept by the caller so that retrying a broadcast (e.g. after a timeout) sends
+/// the exact same raw bytes with the same inputs/txid instead of re-selecting
+/// coins and risking a second payment.
+#[derive(Clone, Debug)]
+pub struct BtcPrepared {
+    pub network: BtcNetwork,
+    pub to: String,
+    pub amount_sat: u64,
+    pub txid: String,
+    pub raw_hex: String,
+    pub fee_sat: u64,
+    pub change_sat: u64,
+    pub vsize: u64,
+    pub input_count: usize,
 }
 
 fn parse_btc_amount(input: &str) -> Result<u64> {
@@ -136,40 +154,46 @@ impl WalletService {
     }
 
     /// Fetch balances for all four address types (each = receive + change addresses).
+    /// All four types are queried concurrently.
     pub fn btc_balances(&self, network: BtcNetwork) -> Task<Vec<BtcAddressBalanceDto>> {
         let svc = self.clone();
         self.spawn_task(async move {
             let seed = svc.seed_snapshot()?;
-            let client = MempoolClient::for_network(network);
+            let client = svc.mempool_client(network);
             let mut pairs = Vec::with_capacity(4);
             for kind in BtcAddressType::ALL {
                 pairs.push((kind, derive_pair(&seed, network, kind)?));
             }
-            let mut out = Vec::with_capacity(4);
-            for (kind, (recv, change)) in pairs {
-                let utxos = fetch_utxos_for_kind(&client, &recv, &change).await?;
-                let confirmed_sat: u64 =
-                    utxos.iter().filter(|u| u.confirmed).map(|u| u.value).sum();
-                let pending_sat: u64 = utxos.iter().filter(|u| !u.confirmed).map(|u| u.value).sum();
-                let utxo_count = utxos.iter().filter(|u| u.confirmed).count();
-                let pending_count = utxos.iter().filter(|u| !u.confirmed).count();
-                out.push(BtcAddressBalanceDto {
-                    kind,
-                    address: recv.address,
-                    change_address: change.address,
-                    confirmed_sat,
-                    pending_sat,
-                    utxo_count,
-                    pending_count,
-                });
-            }
-            Ok(out)
+            let results =
+                futures::future::join_all(pairs.into_iter().map(|(kind, (recv, change))| {
+                    let client = client.clone();
+                    async move {
+                        let utxos = fetch_utxos_for_kind(&client, &recv, &change).await?;
+                        let confirmed_sat: u64 =
+                            utxos.iter().filter(|u| u.confirmed).map(|u| u.value).sum();
+                        let pending_sat: u64 =
+                            utxos.iter().filter(|u| !u.confirmed).map(|u| u.value).sum();
+                        let utxo_count = utxos.iter().filter(|u| u.confirmed).count();
+                        let pending_count = utxos.iter().filter(|u| !u.confirmed).count();
+                        Ok::<_, WalletError>(BtcAddressBalanceDto {
+                            kind,
+                            address: recv.address,
+                            change_address: change.address,
+                            confirmed_sat,
+                            pending_sat,
+                            utxo_count,
+                            pending_count,
+                        })
+                    }
+                }))
+                .await;
+            results.into_iter().collect()
         })
     }
 
     pub fn btc_fees(&self, network: BtcNetwork) -> Task<BtcFeesDto> {
+        let client = self.mempool_client(network);
         self.spawn_task(async move {
-            let client = MempoolClient::for_network(network);
             let fees = client.recommended_fees().await?;
             Ok(BtcFeesDto {
                 fastest: fees.fastest_fee,
@@ -201,7 +225,7 @@ impl WalletService {
             let amount_sat = parse_btc_amount(&amount_input)?;
             let recipient = parse_address(&to, network)?;
             let (recv, change) = derive_pair(&seed, network, kind)?;
-            let client = MempoolClient::for_network(network);
+            let client = svc.mempool_client(network);
             let utxos = fetch_utxos_for_kind(&client, &recv, &change).await?;
             let change_script = ScriptBuf::from_bytes(change.script_pubkey.clone());
             let dust = change_script.minimal_non_dust().to_sat();
@@ -249,7 +273,7 @@ impl WalletService {
             }
             let recipient = parse_address(&to, network)?;
             let (recv, change) = derive_pair(&seed, network, kind)?;
-            let client = MempoolClient::for_network(network);
+            let client = svc.mempool_client(network);
             let utxos = fetch_utxos_for_kind(&client, &recv, &change).await?;
             let n = utxos.iter().filter(|u| u.confirmed && u.value > 0).count();
             let total: u64 = utxos.iter().filter(|u| u.confirmed).map(|u| u.value).sum();
@@ -271,9 +295,12 @@ impl WalletService {
         })
     }
 
-    /// Rebuild the transaction from fresh UTXO data, sign locally, broadcast via
-    /// mempool.space and record it as a pending local send.
-    pub fn btc_send(&self, draft: BtcDraft) -> Task<BtcSendResult> {
+    /// Build and sign the transaction for a previewed draft (no network write).
+    ///
+    /// UTXO data is re-fetched and coin selection re-run; if the result differs
+    /// from what the user confirmed in `draft` (fee, change or input count), the
+    /// send is rejected so the user can review the new values first.
+    pub fn btc_prepare_send(&self, draft: BtcDraft) -> Task<BtcPrepared> {
         let svc = self.clone();
         self.spawn_task(async move {
             let seed = svc.seed_snapshot()?;
@@ -286,7 +313,7 @@ impl WalletService {
             }
             let recipient = parse_address(&draft.to, network)?;
             let (recv, change) = derive_pair(&seed, network, kind)?;
-            let client = MempoolClient::for_network(network);
+            let client = svc.mempool_client(network);
             let utxos = fetch_utxos_for_kind(&client, &recv, &change).await?;
             let change_script = ScriptBuf::from_bytes(change.script_pubkey.clone());
             let dust = change_script.minimal_non_dust().to_sat();
@@ -300,6 +327,14 @@ impl WalletService {
                 &change.script_pubkey,
                 dust,
             )?;
+            if sel.fee != draft.fee_sat
+                || sel.change != draft.change_sat
+                || sel.inputs.len() != draft.input_count
+            {
+                return Err(WalletError::InvalidData(
+                    "UTXO 或手续费已变化，请返回上一步重新预览并确认".into(),
+                ));
+            }
 
             // Legacy P2PKH inputs need the full previous transaction.
             let mut prev_txs: HashMap<String, Transaction> = HashMap::new();
@@ -360,42 +395,193 @@ impl WalletService {
                 change: change_output,
             };
             let signed = build_signed_tx(network.network(), &spend, &seed)?;
-            let broadcast_txid = client.broadcast(&signed.raw_hex).await?;
-            if broadcast_txid != signed.txid {
-                return Err(WalletError::Broadcast(
-                    "广播节点返回的交易 ID 与本地计算不一致".into(),
-                ));
+
+            Ok(BtcPrepared {
+                network,
+                to: recipient.to_string(),
+                amount_sat: draft.amount_sat,
+                txid: signed.txid,
+                raw_hex: signed.raw_hex,
+                fee_sat: signed.fee,
+                change_sat: sel.change,
+                vsize: signed.vsize,
+                input_count: sel.inputs.len(),
+            })
+        })
+    }
+
+    /// Broadcast a prepared transaction via mempool.space and record it as pending.
+    ///
+    /// Idempotent: retrying with the same `BtcPrepared` sends identical bytes.
+    /// If the broadcast request errors (timeout, node hiccup), mempool.space is
+    /// queried for the txid; if the transaction turns out to already be known,
+    /// the broadcast is treated as successful so a retry can never double-spend.
+    pub fn btc_broadcast(&self, prepared: BtcPrepared) -> Task<BtcSendResult> {
+        let svc = self.clone();
+        self.spawn_task(async move {
+            let client = svc.mempool_client(prepared.network);
+            match client.broadcast(&prepared.raw_hex).await {
+                Ok(txid) => {
+                    if txid != prepared.txid {
+                        return Err(WalletError::Broadcast(
+                            "广播节点返回的交易 ID 与本地计算不一致".into(),
+                        ));
+                    }
+                }
+                Err(e) => {
+                    let already_known = client.tx_status(&prepared.txid).await.is_ok();
+                    if !already_known {
+                        return Err(e);
+                    }
+                }
             }
 
             let record = SendRecord {
                 id: String::new(),
                 chain_kind: ChainKind::Btc,
-                network: btc_net_key(network).to_string(),
+                network: btc_net_key(prepared.network).to_string(),
                 asset: "BTC".into(),
                 decimals: 8,
-                amount: draft.amount_sat.to_string(),
-                to: recipient.to_string(),
-                txid: signed.txid.clone(),
-                fee: signed.fee.to_string(),
+                amount: prepared.amount_sat.to_string(),
+                to: prepared.to.clone(),
+                txid: prepared.txid.clone(),
+                fee: prepared.fee_sat.to_string(),
                 created_at: 0,
                 status: TxStatus::Pending,
                 confirmations: 0,
                 error: None,
                 nonce: None,
             };
-            {
-                let mut hist = svc.inner.history.lock();
-                hist.add(record);
-                let _ = hist.save(&svc.inner.history_path);
-            }
+            svc.inner.history.lock().add(record);
+            svc.persist_history_serialized().await;
 
             Ok(BtcSendResult {
-                explorer_url: network.explorer_tx_url(&signed.txid),
-                txid: signed.txid,
-                fee_sat: signed.fee,
-                change_sat: sel.change,
-                vsize: signed.vsize,
+                explorer_url: prepared.network.explorer_tx_url(&prepared.txid),
+                txid: prepared.txid,
+                fee_sat: prepared.fee_sat,
+                change_sat: prepared.change_sat,
+                vsize: prepared.vsize,
             })
         })
+    }
+
+    /// Convenience wrapper: prepare + broadcast (no retry reuse). The UI uses
+    /// `btc_prepare_send` / `btc_broadcast` separately so retries resend the same tx.
+    pub fn btc_send(&self, draft: BtcDraft) -> Task<BtcSendResult> {
+        let svc = self.clone();
+        self.spawn_task(async move {
+            let prepared = svc
+                .btc_prepare_send(draft)
+                .await
+                .map_err(|_| WalletError::other("后台任务已取消"))??;
+            svc.btc_broadcast(prepared)
+                .await
+                .map_err(|_| WalletError::other("后台任务已取消"))?
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::History;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn prepared(txid: &str) -> BtcPrepared {
+        BtcPrepared {
+            network: BtcNetwork::Testnet4,
+            to: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx".into(),
+            amount_sat: 10_000,
+            txid: txid.to_string(),
+            raw_hex: "020000000001".into(),
+            fee_sat: 500,
+            change_sat: 0,
+            vsize: 120,
+            input_count: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn broadcast_error_treated_as_success_when_tx_already_known() {
+        let server = MockServer::start().await;
+        let txid = "a".repeat(64);
+        Mock::given(method("POST"))
+            .and(path("/tx"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("node hiccup"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/tx/{txid}/status")))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"confirmed": false})),
+            )
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let svc = WalletService::with_data_dir(dir.path().to_path_buf()).unwrap();
+        svc.set_mempool_base_override(Some(server.uri()));
+
+        let result = svc.btc_broadcast(prepared(&txid)).await.unwrap().unwrap();
+        assert_eq!(result.txid, txid);
+        assert_eq!(svc.history().len(), 1);
+        // The record was persisted before the task resolved.
+        let persisted = History::load(&dir.path().join("history.json"));
+        assert_eq!(persisted.records.len(), 1);
+        assert_eq!(persisted.records[0].txid, txid);
+        assert_eq!(persisted.records[0].status, TxStatus::Pending);
+    }
+
+    #[tokio::test]
+    async fn broadcast_failure_with_unknown_tx_returns_error_and_records_nothing() {
+        let server = MockServer::start().await;
+        let txid = "b".repeat(64);
+        Mock::given(method("POST"))
+            .and(path("/tx"))
+            .respond_with(ResponseTemplate::new(400).set_body_string("min relay fee not met"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/tx/{txid}/status")))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let svc = WalletService::with_data_dir(dir.path().to_path_buf()).unwrap();
+        svc.set_mempool_base_override(Some(server.uri()));
+
+        let err = svc
+            .btc_broadcast(prepared(&txid))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(err, WalletError::Broadcast(_)));
+        assert!(svc.history().is_empty());
+        assert!(!dir.path().join("history.json").exists());
+    }
+
+    #[tokio::test]
+    async fn broadcast_rejects_mismatched_returned_txid() {
+        let server = MockServer::start().await;
+        let txid = "c".repeat(64);
+        Mock::given(method("POST"))
+            .and(path("/tx"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("d".repeat(64)))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let svc = WalletService::with_data_dir(dir.path().to_path_buf()).unwrap();
+        svc.set_mempool_base_override(Some(server.uri()));
+
+        let err = svc
+            .btc_broadcast(prepared(&txid))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(err, WalletError::Broadcast(_)));
+        assert!(svc.history().is_empty());
     }
 }

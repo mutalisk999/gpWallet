@@ -78,7 +78,7 @@ pub fn estimate_vsize(kind: BtcAddressType, n_inputs: usize, output_scripts: &[&
         witness += 2 + n_in * witness_len;
     }
     let weight = base * 4 + witness;
-    (weight + 3) / 4
+    weight.div_ceil(4)
 }
 
 /// vsize plus the safety margin used for fee computation.

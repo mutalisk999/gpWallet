@@ -14,6 +14,7 @@ use crate::widgets::*;
 
 impl WalletApp {
     pub(crate) fn open_add_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_token_seq += 1;
         self.add_token = Some(AddTokenState {
             busy: false,
             error: None,
@@ -29,11 +30,12 @@ impl WalletApp {
                 return;
             }
         }
+        self.add_token_seq += 1;
         self.add_token = None;
         cx.notify();
     }
 
-    pub(crate) fn submit_add_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn submit_add_token(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.add_token.as_ref() else {
             return;
         };
@@ -55,7 +57,8 @@ impl WalletApp {
             cx.notify();
             return;
         }
-        let _ = window;
+        self.add_token_seq += 1;
+        let seq = self.add_token_seq;
         if let Some(s) = self.add_token.as_mut() {
             s.busy = true;
             s.error = None;
@@ -75,24 +78,29 @@ impl WalletApp {
             let result = task
                 .await
                 .unwrap_or_else(|_| Err(WalletError::other("后台任务已取消")));
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(info) => {
-                    this.add_token = None;
-                    this.notify_toast(
-                        format!("已添加代币 {}（{}）", info.symbol, info.address),
-                        false,
-                        cx,
-                    );
-                    if this.evm_chain == chain {
-                        this.refresh_evm(cx);
-                    }
+            let _ = this.update(cx, |this, cx| {
+                if this.add_token_seq != seq {
+                    return;
                 }
-                Err(e) => {
-                    if let Some(s) = this.add_token.as_mut() {
-                        s.busy = false;
-                        s.error = Some(e.to_string());
+                match result {
+                    Ok(info) => {
+                        this.add_token = None;
+                        this.notify_toast(
+                            format!("已添加代币 {}（{}）", info.symbol, info.address),
+                            false,
+                            cx,
+                        );
+                        if this.evm_chain == chain {
+                            this.refresh_evm(cx);
+                        }
                     }
-                    cx.notify();
+                    Err(e) => {
+                        if let Some(s) = this.add_token.as_mut() {
+                            s.busy = false;
+                            s.error = Some(e.to_string());
+                        }
+                        cx.notify();
+                    }
                 }
             });
         })
@@ -132,9 +140,9 @@ impl WalletApp {
             AssetKind::Native => badge("原生币", theme::BTC_SOFT, theme::BTC).into_any_element(),
             AssetKind::Erc20 { .. } => {
                 if asset.builtin {
-                    badge("内置", theme::ACCENT_SOFT, 0xbcd4ff).into_any_element()
+                    badge("内置", theme::ACCENT_SOFT, theme::ACCENT_TEXT).into_any_element()
                 } else {
-                    badge("自定义", theme::WARN_SOFT, 0xf2cc60).into_any_element()
+                    badge("自定义", theme::WARN_SOFT, theme::WARN_TEXT).into_any_element()
                 }
             }
         };
@@ -145,7 +153,7 @@ impl WalletApp {
         let send_asset = asset.asset.clone();
         let send_symbol = asset.symbol.clone();
 
-        let row = div()
+        div()
             .flex()
             .flex_row()
             .items_center()
@@ -187,6 +195,7 @@ impl WalletApp {
                                     .gap_2()
                                     .child(
                                         div()
+                                            .text_base()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(theme::TEXT))
                                             .child(asset.symbol.clone()),
@@ -194,7 +203,7 @@ impl WalletApp {
                                     .child(kind_badge),
                             )
                             .child(faint(contract_line))
-                            .when_some(asset.error.clone(), |d, err| {
+                            .when_some(asset.error.as_deref(), |d, err| {
                                 d.child(
                                     faint(format!("读取失败：{err}")).text_color(rgb(theme::WARN)),
                                 )
@@ -218,6 +227,7 @@ impl WalletApp {
                             })
                             .child(
                                 div()
+                                    .text_base()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(theme::TEXT))
                                     .child(format!("{} {}", asset.balance, asset.symbol)),
@@ -240,21 +250,16 @@ impl WalletApp {
                             }))
                         }),
                     ),
-            );
-
-        row.into_any_element()
+            )
+            .into_any_element()
     }
 
-    pub(crate) fn render_evm(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_evm(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let chain = self.evm_chain;
 
-        let header = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .child(page_title("EVM 网络"))
-            .child(div().flex().flex_row().flex_wrap().gap_2().children(
+        let header = page_header(
+            "EVM 网络",
+            div().flex().flex_row().flex_wrap().gap_2().children(
                 EvmChain::ALL.into_iter().enumerate().map(|(i, c)| {
                     chip(
                         SharedString::from(format!("evm-chain-{i}")),
@@ -270,25 +275,36 @@ impl WalletApp {
                         cx.listener(move |this, _: &ClickEvent, _, cx| this.set_evm_chain(c, cx)),
                     )
                 }),
-            ));
+            ),
+        );
 
         let mut root = div().flex().flex_col().gap_4().child(header);
 
         if chain.is_testnet() {
-            let mut links = div()
+            // Borrow cached faucets when available instead of cloning the list each frame.
+            let fallback_faucets;
+            let faucets: &[String] = match &self.evm_assets {
+                Some(a) if a.chain == chain => &a.faucets,
+                _ => {
+                    fallback_faucets = self.service.evm_faucets(chain);
+                    &fallback_faucets
+                }
+            };
+            let links = div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .flex_wrap()
                 .gap_2()
-                .child(faint("测试网水龙头："));
-            let faucets: Vec<String> = match &self.evm_assets {
-                Some(a) if a.chain == chain => a.faucets.clone(),
-                _ => self.service.evm_rpc_info(chain).faucets,
-            };
-            for (i, url) in faucets.iter().enumerate() {
-                let url = url.clone();
-                links = links.child(
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme::WARN_TEXT))
+                        .child("测试网水龙头："),
+                )
+                .children(faucets.iter().enumerate().map(|(i, url)| {
+                    let url = url.clone();
                     small_button(
                         SharedString::from(format!("faucet-{i}")),
                         format!("水龙头 {} ↗", i + 1),
@@ -296,9 +312,8 @@ impl WalletApp {
                     )
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         widgets::open_url(cx, &url);
-                    })),
-                );
-            }
+                    }))
+                }));
             root = root.child(
                 div()
                     .w_full()
@@ -306,26 +321,25 @@ impl WalletApp {
                     .rounded(px(8.))
                     .bg(rgb(theme::WARN_SOFT))
                     .border_1()
-                    .border_color(rgb(0x6b5520))
+                    .border_color(rgb(theme::WARN_BORDER))
                     .child(links),
             );
         }
 
         // ---- Address card ----
+        // Prefer the loaded snapshot, but fall back to the address cached on unlock
+        // so it can be shown before balances arrive.
         let address = self
             .evm_assets
             .as_ref()
             .filter(|a| a.chain == chain)
-            .map(|a| a.address.clone())
-            .or_else(|| {
-                // Address is derivable locally; show it even before balances load.
-                self.service.current_evm_address()
-            });
+            .map(|a| a.address.as_str())
+            .or(self.evm_address.as_deref());
 
         if let Some(addr) = address {
-            let addr_copy = addr.clone();
-            let explorer = chain.explorer_address_url(&addr);
-            let qr = qr_view(&addr, 132.);
+            let addr_copy = addr.to_string();
+            let explorer = chain.explorer_address_url(addr);
+            let qr = qr_view(addr, 132.);
             root = root.child(
                 card()
                     .flex()
@@ -345,19 +359,14 @@ impl WalletApp {
                                     .flex_row()
                                     .items_center()
                                     .gap_2()
-                                    .child(section_title("EVM 收款地址"))
+                                    .child(card_title("EVM 收款地址"))
                                     .child(badge(
                                         format!("{} · {}", chain.short_label(), if chain.is_testnet() { "测试网" } else { "主网" }),
                                         if chain.is_testnet() { theme::GREEN_SOFT } else { theme::EVM_SOFT },
-                                        if chain.is_testnet() { 0x7ee2a8 } else { 0xc5bcff },
+                                        if chain.is_testnet() { theme::GREEN_TEXT } else { theme::EVM_TEXT },
                                     )),
                             )
-                            .child(
-                                div()
-                                    .font_family(theme::MONO_FONT)
-                                    .text_color(rgb(theme::TEXT))
-                                    .child(addr.clone()),
-                            )
+                            .child(mono(addr).text_size(px(15.)))
                             .child(muted("同一助记词在所有支持的 EVM 链（ETH / BSC 主网与测试网）上共用此地址（m/44'/60'/0'/0/0）。"))
                             .child(
                                 div()
@@ -397,7 +406,7 @@ impl WalletApp {
                         .flex_row()
                         .items_center()
                         .gap_2()
-                        .child(section_title("资产"))
+                        .child(card_title("资产"))
                         .when(loading, |d| d.child(faint("刷新中…"))),
                 )
                 .child(
@@ -443,7 +452,6 @@ impl WalletApp {
                 }
             }
         }
-        let _ = window;
         root.child(assets_card).into_any_element()
     }
 
@@ -460,6 +468,9 @@ impl WalletApp {
 
         let card = card()
             .w(px(540.))
+            .shadow_lg()
+            .id("add-token-card")
+            .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .flex()
@@ -467,7 +478,7 @@ impl WalletApp {
                     .items_center()
                     .gap_2()
                     .child(page_title("添加自定义 ERC-20 代币"))
-                    .child(badge(chain.short_label(), theme::EVM_SOFT, 0xc5bcff)),
+                    .child(badge(chain.short_label(), theme::EVM_SOFT, theme::EVM_TEXT)),
             )
             .child(muted(format!(
                 "代币将保存在本机并仅显示在 {} 网络中。",
@@ -480,13 +491,9 @@ impl WalletApp {
             .child(faint(
                 "将自动调用合约的 symbol() 与 decimals()（decimals 需在 0–36 之间）。若 symbol() 非标准或调用失败，请在上方手动填写符号后重试。",
             ))
-            .when_some(state.error.clone(), |d, e| d.child(error_box(e)))
+            .when_some(state.error.as_deref(), |d, e| d.child(error_box(e)))
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_end()
-                    .gap_2()
+                action_row()
                     .child(
                         secondary_button("token-cancel", "取消", !busy).on_click(cx.listener(
                             |this, _: &ClickEvent, _, cx| this.close_add_token(cx),
@@ -504,18 +511,8 @@ impl WalletApp {
                     ),
             );
 
-        div()
-            .id("add-token-backdrop")
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(0x000000aa))
-            .occlude()
-            .child(card)
+        overlay_backdrop("add-token-backdrop", card)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_add_token(cx)))
             .into_any_element()
     }
 }

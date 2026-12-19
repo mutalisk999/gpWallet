@@ -60,7 +60,10 @@ impl From<reqwest::Error> for WalletError {
         } else if e.is_connect() {
             Self::Network("无法连接到服务，请检查网络后重试".into())
         } else {
-            Self::Network(e.to_string())
+            // Strip the request URL before surfacing the error: custom RPC
+            // endpoints often embed API keys in the path or query string, and
+            // error text is displayed in the UI.
+            Self::Network(e.without_url().to_string())
         }
     }
 }

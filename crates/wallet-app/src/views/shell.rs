@@ -31,7 +31,10 @@ impl WalletApp {
             }
             Tab::History => {
                 self.history = self.service.history();
-                self.refresh_history(cx);
+                // Only hit the network when there is something left to track.
+                if self.history.iter().any(|r| r.needs_refresh()) {
+                    self.refresh_history(cx);
+                }
             }
             Tab::Settings => {
                 self.settings_chain = self.evm_chain;
@@ -91,24 +94,31 @@ impl WalletApp {
         &self,
         id: &'static str,
         label: &'static str,
-        dot: u32,
+        accent: u32,
         tab: Tab,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let active = self.tab == tab;
+        let active_bg = rgba((theme::ACCENT << 8) | 0x2e);
         div()
             .id(id)
             .flex()
             .flex_row()
             .items_center()
-            .gap_2()
-            .h(px(38.))
+            .gap_3()
+            .h(px(40.))
             .px(px(12.))
-            .rounded(px(8.))
-            .bg(rgb(if active {
-                theme::ACCENT_SOFT
+            .rounded(px(9.))
+            .bg(if active {
+                active_bg
             } else {
-                theme::SURFACE
+                rgb(theme::SIDEBAR)
+            })
+            .border_1()
+            .border_color(rgb(if active {
+                theme::ACCENT_BORDER
+            } else {
+                theme::SIDEBAR
             }))
             .text_color(rgb(if active { theme::TEXT } else { theme::TEXT_DIM }))
             .font_weight(if active {
@@ -117,8 +127,14 @@ impl WalletApp {
                 FontWeight::NORMAL
             })
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(theme::CARD_HOVER)))
-            .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(rgb(dot)))
+            .hover(move |s| {
+                s.bg(if active {
+                    active_bg
+                } else {
+                    rgb(theme::CARD_HOVER)
+                })
+            })
+            .child(dot(accent, 8.))
             .child(label)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_tab(tab, cx)))
     }
@@ -128,41 +144,85 @@ impl WalletApp {
             .flex()
             .flex_col()
             .justify_between()
-            .w(px(200.))
+            .w(px(220.))
             .flex_none()
             .h_full()
-            .p_4()
-            .gap_2()
-            .bg(rgb(theme::SURFACE))
+            .px(px(14.))
+            .py(px(18.))
+            .gap_4()
+            .bg(rgb(theme::SIDEBAR))
             .border_r_1()
             .border_color(rgb(theme::BORDER))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_5()
                     .child(
                         div()
-                            .px(px(8.))
-                            .pb(px(6.))
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme::TEXT_FAINT))
-                            .child("钱包"),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .px(px(4.))
+                            .child(brand_mark(34.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(theme::TEXT))
+                                            .child("GPWallet"),
+                                    )
+                                    .child(faint("多链桌面钱包")),
+                            ),
                     )
-                    .child(self.nav_item("nav-btc", "Bitcoin", theme::BTC, Tab::Btc, cx))
-                    .child(self.nav_item("nav-evm", "EVM 网络", theme::EVM, Tab::Evm, cx))
-                    .child(self.nav_item("nav-history", "发送记录", 0x58a6ff, Tab::History, cx))
-                    .child(self.nav_item("nav-settings", "设置", 0x8b949e, Tab::Settings, cx)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .px(px(8.))
+                                    .pb(px(4.))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::TEXT_FAINT))
+                                    .child("导航"),
+                            )
+                            .child(self.nav_item("nav-btc", "Bitcoin", theme::BTC, Tab::Btc, cx))
+                            .child(self.nav_item("nav-evm", "EVM 网络", theme::EVM, Tab::Evm, cx))
+                            .child(self.nav_item(
+                                "nav-history",
+                                "发送记录",
+                                theme::ACCENT,
+                                Tab::History,
+                                cx,
+                            ))
+                            .child(self.nav_item(
+                                "nav-settings",
+                                "设置",
+                                theme::TEXT_FAINT,
+                                Tab::Settings,
+                                cx,
+                            )),
+                    ),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .px(px(8.))
-                    .child(faint("GPWallet v0.1.0"))
-                    .child(faint("本地加密存储 · 密钥不上传")),
+                div().flex().flex_col().gap_2().child(divider()).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .px(px(4.))
+                        .child(faint("GPWallet v0.1.0"))
+                        .child(faint("本地加密存储 · 密钥不上传")),
+                ),
             )
     }
 
@@ -171,8 +231,12 @@ impl WalletApp {
             Tab::Btc => {
                 let net = self.btc_network;
                 if net.is_testnet() {
-                    badge("Bitcoin Testnet4 · 测试网", theme::GREEN_SOFT, 0x7ee2a8)
-                        .into_any_element()
+                    badge(
+                        "Bitcoin Testnet4 · 测试网",
+                        theme::GREEN_SOFT,
+                        theme::GREEN_TEXT,
+                    )
+                    .into_any_element()
                 } else {
                     badge("Bitcoin Mainnet · 主网", theme::BTC_SOFT, theme::BTC).into_any_element()
                 }
@@ -189,12 +253,14 @@ impl WalletApp {
                     }
                 );
                 if chain.is_testnet() {
-                    badge(label, theme::GREEN_SOFT, 0x7ee2a8).into_any_element()
+                    badge(label, theme::GREEN_SOFT, theme::GREEN_TEXT).into_any_element()
                 } else {
-                    badge(label, theme::EVM_SOFT, 0xc5bcff).into_any_element()
+                    badge(label, theme::EVM_SOFT, theme::EVM_TEXT).into_any_element()
                 }
             }
-            Tab::History => badge("本地发送记录", theme::ACCENT_SOFT, 0xbcd4ff).into_any_element(),
+            Tab::History => {
+                badge("本地发送记录", theme::ACCENT_SOFT, theme::ACCENT_TEXT).into_any_element()
+            }
             Tab::Settings => badge("设置", theme::CARD_HOVER, theme::TEXT_DIM).into_any_element(),
         };
 
@@ -203,9 +269,9 @@ impl WalletApp {
             .flex_row()
             .items_center()
             .justify_between()
-            .h(px(56.))
+            .h(px(60.))
             .flex_none()
-            .px(px(20.))
+            .px(px(24.))
             .bg(rgb(theme::SURFACE))
             .border_b_1()
             .border_color(rgb(theme::BORDER))
@@ -217,10 +283,19 @@ impl WalletApp {
                     .gap_3()
                     .child(
                         div()
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD)
-                            .child("GPWallet"),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(dot(theme::GREEN, 8.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(theme::TEXT_DIM))
+                                    .child("已解锁"),
+                            ),
                     )
+                    .child(div().w(px(1.)).h(px(18.)).bg(rgb(theme::BORDER)))
                     .child(badge),
             )
             .child(

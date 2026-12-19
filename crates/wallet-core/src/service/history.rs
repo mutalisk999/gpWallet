@@ -1,9 +1,39 @@
+use std::collections::HashMap;
+
 use alloy::primitives::U256;
 
-use crate::btc::MempoolClient;
-use crate::evm::EvmRpc;
-use crate::history::{btc_network_from_key, evm_chain_from_key, ChainKind, SendRecord, TxStatus};
+use crate::btc::BtcNetwork;
+use crate::evm::{EvmChain, EvmRpc};
+use crate::history::{
+    btc_network_from_key, evm_chain_from_key, ChainKind, SendRecord, TxStatus,
+    BTC_NOT_FOUND_TIMEOUT_SECS, CONFIRMATION_TARGET,
+};
 use crate::service::{Task, WalletService};
+
+/// `(txid, new status, confirmations, error, fee)` update produced by a refresh.
+type RecordUpdate = (String, TxStatus, u32, Option<String>, Option<String>);
+
+/// Upper bound on concurrent chain lookups per refresh, so a long history
+/// cannot flood mempool.space or public RPCs.
+const MAX_REFRESH_CONCURRENCY: usize = 8;
+
+/// Result of checking one tracked record: either a terminal update decided
+/// immediately, or data that still needs the chain tip to compute confirmations.
+enum Probe {
+    Update(RecordUpdate),
+    BtcConfirmed {
+        txid: String,
+        network: String,
+        block_height: Option<u32>,
+    },
+    EvmReceipt {
+        txid: String,
+        network: String,
+        block: u64,
+        fee: Option<String>,
+        success: bool,
+    },
+}
 
 impl WalletService {
     /// Snapshot of all locally recorded sends (newest first).
@@ -11,120 +41,278 @@ impl WalletService {
         self.inner.history.lock().records.clone()
     }
 
-    /// Refresh statuses of pending records against mempool.space / EVM RPC.
-    /// Returns the updated full list. Stale/failed lookups keep the record pending
-    /// and never fail the whole refresh.
+    /// Refresh statuses/confirmations of records that are still being tracked
+    /// (pending ones and confirmed ones below `CONFIRMATION_TARGET`) against
+    /// mempool.space / EVM RPC. Returns the updated full list. Stale/failed
+    /// lookups keep the record unchanged and never fail the whole refresh.
+    ///
+    /// Record lookups run concurrently (bounded by `MAX_REFRESH_CONCURRENCY`),
+    /// and chain tips are fetched once per unique network afterwards.
     pub fn refresh_history(&self) -> Task<Vec<SendRecord>> {
         let svc = self.clone();
         self.spawn_task(async move {
-            let pending = svc.inner.history.lock().pending();
-            if pending.is_empty() {
+            let tracked = svc.inner.history.lock().needs_refresh();
+            if tracked.is_empty() {
                 return Ok(svc.history());
             }
 
-            // Cache chain tips per network for this refresh pass.
-            let mut btc_tips: std::collections::HashMap<String, u32> =
-                std::collections::HashMap::new();
-            let mut evm_tips: std::collections::HashMap<String, u64> =
-                std::collections::HashMap::new();
-            let mut updates: Vec<(String, TxStatus, u32, Option<String>, Option<String>)> =
-                Vec::new();
+            let now = crate::storage::now_unix();
 
-            for rec in &pending {
-                match rec.chain_kind {
-                    ChainKind::Btc => {
-                        let Some(net) = btc_network_from_key(&rec.network) else {
-                            continue;
-                        };
-                        let client = MempoolClient::for_network(net);
-                        let Ok(status) = client.tx_status(&rec.txid).await else {
-                            continue;
-                        };
-                        if !status.confirmed {
-                            continue;
+            // Resolve each distinct EVM chain's RPC once, concurrently.
+            let mut unique_chains: Vec<EvmChain> = Vec::new();
+            for rec in &tracked {
+                if rec.chain_kind == ChainKind::Evm {
+                    if let Some(chain) = evm_chain_from_key(&rec.network) {
+                        if !unique_chains.contains(&chain) {
+                            unique_chains.push(chain);
                         }
-                        let tip = match btc_tips.get(&rec.network) {
-                            Some(t) => *t,
-                            None => match client.tip_height().await {
-                                Ok(t) => {
-                                    btc_tips.insert(rec.network.clone(), t);
-                                    t
-                                }
-                                Err(_) => continue,
-                            },
-                        };
-                        let confs = status
-                            .block_height
-                            .map(|h| tip.saturating_sub(h).saturating_add(1))
-                            .unwrap_or(1);
-                        updates.push((rec.txid.clone(), TxStatus::Confirmed, confs, None, None));
                     }
-                    ChainKind::Evm => {
-                        let Some(chain) = evm_chain_from_key(&rec.network) else {
+                }
+            }
+            let evm_rpcs: HashMap<EvmChain, EvmRpc> =
+                futures::future::join_all(unique_chains.into_iter().map(|chain| {
+                    let svc = svc.clone();
+                    async move { (chain, svc.resolve_evm_rpc(chain).await.ok()) }
+                }))
+                .await
+                .into_iter()
+                .filter_map(|(chain, rpc)| rpc.map(|rpc| (chain, rpc)))
+                .collect();
+
+            // Phase 1: query every tracked record concurrently, in bounded chunks.
+            let mut probes: Vec<Probe> = Vec::new();
+            for chunk in tracked.chunks(MAX_REFRESH_CONCURRENCY) {
+                let results = futures::future::join_all(
+                    chunk
+                        .iter()
+                        .map(|rec| probe_record(rec, &evm_rpcs, now, &svc)),
+                )
+                .await;
+                probes.extend(results.into_iter().flatten());
+            }
+
+            // Phase 2: fetch each required chain tip once, concurrently.
+            let mut btc_networks: Vec<(String, BtcNetwork)> = Vec::new();
+            let mut evm_tip_chains: Vec<(String, EvmChain)> = Vec::new();
+            for probe in &probes {
+                match probe {
+                    Probe::BtcConfirmed {
+                        network,
+                        block_height: Some(_),
+                        ..
+                    } if !btc_networks.iter().any(|(key, _)| key == network) => {
+                        if let Some(net) = btc_network_from_key(network) {
+                            btc_networks.push((network.clone(), net));
+                        }
+                    }
+                    Probe::EvmReceipt { network, .. }
+                        if !evm_tip_chains.iter().any(|(key, _)| key == network) =>
+                    {
+                        if let Some(chain) = evm_chain_from_key(network) {
+                            evm_tip_chains.push((network.clone(), chain));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let btc_tips: HashMap<String, Option<u32>> =
+                futures::future::join_all(btc_networks.into_iter().map(|(key, net)| {
+                    let svc = svc.clone();
+                    async move {
+                        let tip = svc.mempool_client(net).tip_height().await.ok();
+                        (key, tip)
+                    }
+                }))
+                .await
+                .into_iter()
+                .collect();
+            let evm_tips: HashMap<String, u64> =
+                futures::future::join_all(evm_tip_chains.into_iter().map(|(key, chain)| {
+                    let rpc = evm_rpcs.get(&chain).cloned();
+                    async move {
+                        let tip = match rpc {
+                            Some(rpc) => rpc.block_number().await.ok(),
+                            None => None,
+                        };
+                        (key, tip)
+                    }
+                }))
+                .await
+                .into_iter()
+                .filter_map(|(key, tip)| tip.map(|tip| (key, tip)))
+                .collect();
+
+            // Phase 3: turn probe results into updates.
+            let mut updates: Vec<RecordUpdate> = Vec::new();
+            for probe in probes {
+                match probe {
+                    Probe::Update(update) => updates.push(update),
+                    Probe::BtcConfirmed {
+                        txid,
+                        network,
+                        block_height,
+                    } => {
+                        let tip = btc_tips.get(&network).copied().flatten();
+                        let Some(confs) = btc_confirmations(block_height, tip) else {
                             continue;
                         };
-                        let Ok(rpc) = svc.resolve_evm_rpc(chain).await else {
-                            continue;
-                        };
-                        refresh_evm_record(&rpc, rec, &mut evm_tips, &mut updates).await;
+                        updates.push((txid, TxStatus::Confirmed, confs, None, None));
+                    }
+                    Probe::EvmReceipt {
+                        txid,
+                        network,
+                        block,
+                        fee,
+                        success,
+                    } => {
+                        let tip = evm_tips.get(&network).copied().unwrap_or(block);
+                        let confs = evm_confirmations(tip, block);
+                        if success {
+                            updates.push((txid, TxStatus::Confirmed, confs, None, fee));
+                        } else {
+                            updates.push((
+                                txid,
+                                TxStatus::Failed,
+                                confs,
+                                Some("交易在链上执行失败（status = 0），手续费已消耗".into()),
+                                fee,
+                            ));
+                        }
                     }
                 }
             }
 
             if !updates.is_empty() {
-                let mut hist = svc.inner.history.lock();
-                for (txid, status, confs, error, fee) in updates {
-                    hist.update_status(&txid, status, confs, error);
-                    if let Some(f) = fee {
-                        hist.update_fee(&txid, &f);
+                let mut changed = false;
+                {
+                    let mut hist = svc.inner.history.lock();
+                    for (txid, status, confs, error, fee) in updates {
+                        if hist.apply_refresh_update(&txid, status, confs, error) {
+                            if let Some(f) = fee {
+                                hist.update_fee(&txid, &f);
+                            }
+                            changed = true;
+                        }
                     }
                 }
-                let _ = hist.save(&svc.inner.history_path);
+                if changed {
+                    svc.persist_history_serialized().await;
+                }
             }
             Ok(svc.history())
         })
     }
 }
 
-async fn refresh_evm_record(
-    rpc: &EvmRpc,
-    rec: &SendRecord,
-    tips: &mut std::collections::HashMap<String, u64>,
-    updates: &mut Vec<(String, TxStatus, u32, Option<String>, Option<String>)>,
-) {
-    let Ok(Some(receipt)) = rpc.receipt(&rec.txid).await else {
-        return;
-    };
-    let Some(block) = receipt.block_number else {
-        return;
-    };
-    let tip = match tips.get(&rec.network) {
-        Some(t) => *t,
-        None => match rpc.block_number().await {
-            Ok(t) => {
-                tips.insert(rec.network.clone(), t);
-                t
-            }
-            Err(_) => block,
-        },
-    };
-    let confs = tip
-        .saturating_sub(block)
+/// Confirmations for a confirmed BTC transaction, capped at `CONFIRMATION_TARGET`.
+/// Returns `None` when the block height is known but the chain tip is unavailable.
+fn btc_confirmations(block_height: Option<u32>, tip: Option<u32>) -> Option<u32> {
+    match block_height {
+        Some(height) => tip.map(|tip| {
+            tip.saturating_sub(height)
+                .saturating_add(1)
+                .min(CONFIRMATION_TARGET)
+        }),
+        None => Some(1),
+    }
+}
+
+/// Confirmations for a mined EVM transaction, capped at `CONFIRMATION_TARGET`.
+fn evm_confirmations(tip: u64, block: u64) -> u32 {
+    tip.saturating_sub(block)
         .saturating_add(1)
-        .min(u32::MAX as u64) as u32;
-    let fee = receipt
-        .effective_gas_price
-        .map(|price| U256::from(receipt.gas_used) * U256::from(price))
-        .map(|v| v.to_string());
-    if receipt.success {
-        updates.push((rec.txid.clone(), TxStatus::Confirmed, confs, None, fee));
-    } else {
-        updates.push((
-            rec.txid.clone(),
-            TxStatus::Failed,
-            confs,
-            Some("交易在链上执行失败（status = 0），手续费已消耗".into()),
-            fee,
-        ));
+        .min(CONFIRMATION_TARGET as u64) as u32
+}
+
+/// Check one tracked record against its chain. Returns `None` when there is
+/// nothing to update (still pending, lookup failed, or unknown network).
+async fn probe_record(
+    rec: &SendRecord,
+    evm_rpcs: &HashMap<EvmChain, EvmRpc>,
+    now: u64,
+    svc: &WalletService,
+) -> Option<Probe> {
+    match rec.chain_kind {
+        ChainKind::Btc => {
+            let net = btc_network_from_key(&rec.network)?;
+            let client = svc.mempool_client(net);
+            match client.tx_status_opt(&rec.txid).await {
+                Ok(Some(status)) => {
+                    if !status.confirmed {
+                        return None;
+                    }
+                    Some(Probe::BtcConfirmed {
+                        txid: rec.txid.clone(),
+                        network: rec.network.clone(),
+                        block_height: status.block_height,
+                    })
+                }
+                Ok(None) => {
+                    // Not found: if a pending send is old enough, it was
+                    // likely dropped from mempools (e.g. fee too low).
+                    if rec.status == TxStatus::Pending
+                        && now.saturating_sub(rec.created_at) > BTC_NOT_FOUND_TIMEOUT_SECS
+                    {
+                        Some(Probe::Update((
+                            rec.txid.clone(),
+                            TxStatus::Failed,
+                            0,
+                            Some(
+                                "交易未在 mempool.space 中找到（可能因手续费过低被节点丢弃，或尚未广播成功）"
+                                    .into(),
+                            ),
+                            None,
+                        )))
+                    } else {
+                        None
+                    }
+                }
+                Err(_) => None,
+            }
+        }
+        ChainKind::Evm => {
+            let chain = evm_chain_from_key(&rec.network)?;
+            let rpc = evm_rpcs.get(&chain)?.clone();
+            let Ok(Some(receipt)) = rpc.receipt(&rec.txid).await else {
+                return None;
+            };
+            let block = receipt.block_number?;
+            let fee = receipt
+                .effective_gas_price
+                .map(|price| U256::from(receipt.gas_used) * U256::from(price))
+                .map(|v| v.to_string());
+            Some(Probe::EvmReceipt {
+                txid: rec.txid.clone(),
+                network: rec.network.clone(),
+                block,
+                fee,
+                success: receipt.success,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn btc_confirmations_handle_missing_tip_and_cap_at_target() {
+        assert_eq!(btc_confirmations(Some(100), Some(100)), Some(1));
+        assert_eq!(btc_confirmations(Some(100), Some(105)), Some(6));
+        assert_eq!(btc_confirmations(Some(100), Some(200)), Some(6));
+        // Block height reported without block_time/height fallback -> 1 confirmation.
+        assert_eq!(btc_confirmations(None, None), Some(1));
+        // Height known but chain tip unavailable -> skip the update.
+        assert_eq!(btc_confirmations(Some(100), None), None);
+    }
+
+    #[test]
+    fn evm_confirmations_handle_boundaries() {
+        assert_eq!(evm_confirmations(100, 100), 1);
+        assert_eq!(evm_confirmations(105, 100), 6);
+        assert_eq!(evm_confirmations(10_000_000, 100), 6);
+        // A tip behind the receipt block never underflows.
+        assert_eq!(evm_confirmations(90, 100), 1);
     }
 }
