@@ -244,6 +244,7 @@ impl WalletApp {
                         div()
                             .flex()
                             .flex_row()
+                            .flex_wrap()
                             .gap_2()
                             .child(faint("收款地址"))
                             .child(mono_dim(to)),
@@ -288,6 +289,7 @@ impl WalletApp {
                         div()
                             .flex()
                             .flex_row()
+                            .flex_wrap()
                             .items_center()
                             .gap_4()
                             .child(faint(format!(

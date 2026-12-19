@@ -158,6 +158,8 @@ impl WalletApp {
             .flex_row()
             .items_center()
             .justify_between()
+            .flex_wrap()
+            .gap_3()
             .p_4()
             .bg(rgb(theme::SURFACE))
             .border_1()
@@ -353,6 +355,7 @@ impl WalletApp {
                             .flex_col()
                             .gap_2()
                             .flex_1()
+                            .min_w(px(0.))
                             .child(
                                 div()
                                     .flex()

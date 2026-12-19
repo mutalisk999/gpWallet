@@ -73,7 +73,14 @@ impl WalletApp {
             .as_ref()
             .and_then(|list| list.iter().find(|b| b.kind == self.btc_kind));
 
-        let mut body = div().flex().flex_row().gap_4().items_start();
+        let mut body = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .w_full()
+            .min_w(px(0.))
+            .gap_4()
+            .items_start();
 
         // ---- Receive / address card ----
         if let Some(acc) = account {
@@ -86,6 +93,7 @@ impl WalletApp {
 
             let mut left = card()
                 .flex_1()
+                .min_w(px(360.))
                 .child(
                     div()
                         .flex()
@@ -99,7 +107,7 @@ impl WalletApp {
                     div().flex().flex_row().items_center().gap_4()
                         .child(qr_view(&addr, 176.))
                         .child(
-                            div().flex().flex_col().gap_2().flex_1()
+                            div().flex().flex_col().gap_2().flex_1().min_w(px(0.))
                                 .child(muted("扫描二维码或复制地址收款。该地址由您的助记词确定性派生，可长期重复使用。"))
                                 .child(div().flex().flex_row().flex_wrap().gap_2()
                                     .child(small_button("btc-copy-addr", "复制收款地址", true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -149,11 +157,19 @@ impl WalletApp {
             }
             body = body.child(left);
         } else {
-            body = body.child(card().flex_1().child(muted("正在派生地址…")));
+            body = body.child(
+                card()
+                    .flex_1()
+                    .min_w(px(360.))
+                    .child(muted("正在派生地址…")),
+            );
         }
 
         // ---- Balance card ----
-        let mut right = card().flex_1().child(card_title("余额（已确认 / 待确认）"));
+        let mut right = card()
+            .flex_1()
+            .min_w(px(300.))
+            .child(card_title("余额（已确认 / 待确认）"));
         if self.btc_loading && self.btc_balances.is_none() {
             right = right.child(muted("正在从 mempool.space 加载 UTXO…"));
         }
@@ -279,6 +295,8 @@ impl WalletApp {
             .flex()
             .flex_col()
             .gap_4()
+            .w_full()
+            .min_w(px(0.))
             .child(network_row)
             .child(kinds_row)
             .child(body)

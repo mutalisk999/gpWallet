@@ -292,8 +292,10 @@ impl WalletApp {
                                         .flex_row()
                                         .items_center()
                                         .gap_2()
+                                        .flex_1()
+                                        .min_w(px(0.))
                                         .child(faint(format!("{:02}", i + 1)))
-                                        .child(mono_dim(p.url.clone())),
+                                        .child(mono_dim(p.url.clone()).min_w(px(0.))),
                                 )
                                 .child(
                                     div()
@@ -330,7 +332,7 @@ impl WalletApp {
                                 theme::INPUT_BG
                             }))
                             .child(faint(format!("{:02}", i + 1)))
-                            .child(mono_dim(url.clone()))
+                            .child(mono_dim(url.clone()).min_w(px(0.)).flex_1())
                             .when(is_current, |d| {
                                 d.child(badge("当前", theme::ACCENT, theme::WHITE))
                             })

@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::*;
 use wallet_core::btc::BtcNetwork;
@@ -828,11 +829,14 @@ pub fn run() {
         .run(|cx| {
             gpui_kit::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
-            let bounds = Bounds::centered(None, size(px(1180.), px(780.)), cx);
+            // Keep the vertical scrollbar visible whenever content overflows
+            // instead of relying on the OS auto-hide convention.
+            Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+            let bounds = Bounds::centered(None, size(px(1220.), px(800.)), cx);
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(1000.), px(680.))),
+                    window_min_size: Some(size(px(1020.), px(700.))),
                     ..Default::default()
                 },
                 cx,

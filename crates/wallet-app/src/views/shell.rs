@@ -1,5 +1,6 @@
 //! Main application shell: top bar, sidebar navigation, content dispatch and overlays.
 
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::*;
 use wallet_core::btc::BtcNetwork;
 use wallet_core::evm::EvmChain;
@@ -344,7 +345,7 @@ impl WalletApp {
                             .flex_1()
                             .min_w(px(0.))
                             .h_full()
-                            .overflow_y_scroll()
+                            .overflow_y_scrollbar()
                             .p_6()
                             .child(content),
                     ),
