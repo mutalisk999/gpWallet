@@ -108,11 +108,11 @@ pub fn compile_message(
         return Err(WalletError::other(t("交易账户排序失败")));
     }
     // Account indexes are encoded as u8, so a legacy transaction cannot carry
-    // more than 256 accounts.
-    debug_assert!(
-        entries.len() <= 256,
-        "legacy transaction exceeds 256 accounts"
-    );
+    // more than 256 accounts; refuse rather than silently truncating indexes
+    // (release builds would otherwise emit a message pointing at wrong keys).
+    if entries.len() > 256 {
+        return Err(WalletError::other(t("交易账户数量超出限制")));
+    }
 
     let num_required = entries.iter().filter(|e| e.signer).count();
     let num_readonly_signed = entries.iter().filter(|e| e.signer && !e.writable).count();
@@ -417,6 +417,33 @@ mod tests {
         let mut expected = vec![3u8];
         expected.extend_from_slice(&42u64.to_le_bytes());
         assert!(message.windows(expected.len()).any(|w| w == expected));
+    }
+
+    #[test]
+    fn rejects_transactions_with_more_than_256_accounts() {
+        // u8 account indexes cap a legacy transaction at 256 keys; a larger set
+        // must fail instead of silently truncating indexes in release builds.
+        let payer = [1u8; 32];
+        let accounts: Vec<AccountMeta> = (0u16..256)
+            .map(|i| {
+                let mut pubkey = [0u8; 32];
+                pubkey[0] = i as u8;
+                pubkey[1] = (i >> 8) as u8;
+                pubkey[2] = 0xAB;
+                AccountMeta {
+                    pubkey,
+                    is_signer: false,
+                    is_writable: false,
+                }
+            })
+            .collect();
+        let ix = SolInstruction {
+            program_id: [0xCD; 32],
+            accounts,
+            data: Vec::new(),
+        };
+        // payer + program id + 256 accounts = 258 keys.
+        assert!(compile_message(payer, &[ix], &[0u8; 32]).is_err());
     }
 
     /// Byte-for-byte comparison against vectors produced by an independent

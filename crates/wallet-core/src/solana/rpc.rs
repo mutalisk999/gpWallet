@@ -495,6 +495,21 @@ mod tests {
         assert_eq!(percentile(&[7], 0.9), 7);
     }
 
+    /// An expired blockhash is the only broadcast failure that invalidates the
+    /// signed bytes, so the mapping from the RPC message must stay exact.
+    #[test]
+    fn expired_blockhash_maps_to_dedicated_error() {
+        let err = map_rpc_error("Blockhash not found");
+        assert!(err.is_expired_blockhash(), "{err}");
+        assert!(matches!(err, WalletError::BroadcastBlockhashExpired));
+        // Other transport-level failures stay retryable broadcasts/network errors.
+        assert!(!map_rpc_error("already been processed").is_expired_blockhash());
+        assert!(matches!(
+            map_rpc_error("node is behind"),
+            WalletError::Network(_)
+        ));
+    }
+
     /// Classic SPL mints are accepted (decimals parsed from byte 44), while
     /// Token-2022 mints are rejected before any amount can be sent.
     #[tokio::test]

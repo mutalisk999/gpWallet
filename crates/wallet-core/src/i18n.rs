@@ -695,6 +695,7 @@ fn en(key: &str) -> Option<&'static str> {
         "交易程序地址缺失" => "Missing transaction program address",
         "交易账户地址缺失" => "Missing transaction account address",
         "交易账户排序失败" => "Failed to order transaction accounts",
+        "交易账户数量超出限制" => "Transaction has too many accounts",
         "代币 decimals 超出支持范围（0–18）" => "Token decimals out of the supported range (0–18)",
         "代币余额响应无效" => "Invalid token balance response",
         "代币铸造地址" => "Token mint address",

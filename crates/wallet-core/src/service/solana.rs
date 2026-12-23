@@ -48,7 +48,6 @@ pub enum SolFeeTier {
 
 #[derive(Clone, Debug)]
 pub struct SolFeeTierDto {
-    pub tier: SolFeeTier,
     pub price_micro_lamports_per_cu: String,
     pub max_fee_lamports: String,
 }
@@ -60,9 +59,8 @@ pub struct SolFeesDto {
     pub tiers: Vec<SolFeeTierDto>,
 }
 
-fn sol_fee_tier_dto(tier: SolFeeTier, fee: SolFeeQuote) -> SolFeeTierDto {
+fn sol_fee_tier_dto(fee: SolFeeQuote) -> SolFeeTierDto {
     SolFeeTierDto {
-        tier,
         price_micro_lamports_per_cu: fee.price_micro_lamports_per_cu.to_string(),
         max_fee_lamports: fee.max_fee_lamports.to_string(),
     }
@@ -213,9 +211,14 @@ impl WalletService {
     }
 
     pub fn sol_clear_custom_rpc(&self, network: SolNetwork) {
-        {
+        let removed = {
             let mut s = self.inner.settings.lock();
-            s.custom_sol_rpc.remove(&network);
+            s.custom_sol_rpc.remove(&network)
+        };
+        if let Some(url) = removed {
+            // Forget the cached genesis check so the same URL is verified again
+            // if the user re-adds it later.
+            self.inner.sol_verified_rpcs.lock().remove(&(network, url));
         }
         self.schedule_persist_settings();
     }
@@ -489,9 +492,9 @@ impl WalletService {
             Ok(SolFeesDto {
                 network,
                 tiers: vec![
-                    sol_fee_tier_dto(SolFeeTier::Slow, tiers.slow),
-                    sol_fee_tier_dto(SolFeeTier::Standard, tiers.standard),
-                    sol_fee_tier_dto(SolFeeTier::Fast, tiers.fast),
+                    sol_fee_tier_dto(tiers.slow),
+                    sol_fee_tier_dto(tiers.standard),
+                    sol_fee_tier_dto(tiers.fast),
                 ],
             })
         })
