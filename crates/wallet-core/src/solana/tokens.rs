@@ -19,7 +19,8 @@ pub struct SolTokenInfo {
     pub mint: String,
     pub symbol: String,
     pub decimals: u8,
-    /// Token program that owns the mint (SPL Token or Token-2022).
+    /// Token program that owns the mint. Settings written by older builds may
+    /// still hold Token-2022 values; [`tokens_for_network`] filters those out.
     #[serde(default)]
     pub token_program: Option<String>,
     #[serde(default)]
@@ -43,6 +44,13 @@ impl SolTokenInfo {
             Some(program) if program == TOKEN_2022_PROGRAM => token_2022_program_id(),
             _ => token_program_id(),
         }
+    }
+
+    /// True when this token may be sent: only classic SPL Token mints are
+    /// supported. Token-2022 entries persisted by older builds are ignored so
+    /// they can never reach a send preview.
+    pub fn is_send_supported(&self) -> bool {
+        self.token_program.as_deref() != Some(TOKEN_2022_PROGRAM)
     }
 }
 
@@ -84,9 +92,16 @@ pub fn builtin_tokens(network: SolNetwork) -> Vec<SolTokenInfo> {
 }
 
 /// Built-in tokens followed by user-imported tokens (deduplicated by mint).
+///
+/// Custom entries that reference a Token-2022 mint are skipped: settings written
+/// by older builds may still contain them, but such tokens cannot be sent
+/// safely (see [`ensure_supported_mint_program`]).
 pub fn tokens_for_network(network: SolNetwork, custom: &[SolTokenInfo]) -> Vec<SolTokenInfo> {
     let mut out = builtin_tokens(network);
-    for token in custom.iter().filter(|t| t.network == network) {
+    for token in custom
+        .iter()
+        .filter(|t| t.network == network && t.is_send_supported())
+    {
         if !out.iter().any(|t| t.mint == token.mint) {
             let mut t = token.clone();
             t.builtin = false;
@@ -102,11 +117,6 @@ pub fn parse_mint_address(input: &str) -> Result<String> {
         WalletError::InvalidAddress(t("代币铸造地址应为 32 字节 base58 地址").into())
     })?;
     Ok(pubkey_to_string(&pk))
-}
-
-/// True when the account owner is one of the supported SPL token programs.
-pub fn is_valid_token_program(owner: &str) -> bool {
-    owner == TOKEN_PROGRAM || owner == TOKEN_2022_PROGRAM
 }
 
 /// Accept only classic SPL Token mints for import.
@@ -200,9 +210,27 @@ mod tests {
         // Unknown programs fall back to the standard SPL token program.
         token.token_program = Some("11111111111111111111111111111111".into());
         assert_eq!(token.program_parsed(), token_program_id());
-        assert!(is_valid_token_program(TOKEN_PROGRAM));
-        assert!(is_valid_token_program(TOKEN_2022_PROGRAM));
-        assert!(!is_valid_token_program("11111111111111111111111111111111"));
+        assert!(token.is_send_supported());
+        token.token_program = Some(TOKEN_2022_PROGRAM.to_string());
+        assert!(!token.is_send_supported());
+    }
+
+    /// Entries persisted by older builds may reference Token-2022 mints; they
+    /// must never surface in the asset list (and therefore never be sendable).
+    #[test]
+    fn token_2022_custom_tokens_are_never_listed() {
+        let legacy = SolTokenInfo {
+            network: SolNetwork::Mainnet,
+            mint: "So11111111111111111111111111111111111111112".into(),
+            symbol: "OLD".into(),
+            decimals: 9,
+            token_program: Some(TOKEN_2022_PROGRAM.to_string()),
+            builtin: false,
+        };
+        assert_eq!(
+            tokens_for_network(SolNetwork::Mainnet, &[legacy]),
+            builtin_tokens(SolNetwork::Mainnet)
+        );
     }
 
     #[test]

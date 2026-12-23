@@ -7,6 +7,7 @@ pub mod evm;
 pub mod history;
 pub mod solana;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -77,6 +78,10 @@ pub(crate) struct Inner {
     pub(crate) history_persist_lock: SyncMutex<()>,
     pub(crate) evm_send_lock: AsyncMutex<()>,
     pub(crate) sol_send_lock: AsyncMutex<()>,
+    /// Solana `(network, RPC URL)` pairs that already passed the genesis-hash
+    /// check this session. Refreshes poll every few seconds and would otherwise
+    /// re-verify on every round trip; sends verify explicitly before broadcasting.
+    pub(crate) sol_verified_rpcs: SyncMutex<HashSet<(SolNetwork, String)>>,
     /// Test-only override for the mempool.space API base URL.
     pub(crate) mempool_base_override: SyncMutex<Option<String>>,
 }
@@ -144,6 +149,7 @@ impl WalletService {
                 history_persist_lock: SyncMutex::new(()),
                 evm_send_lock: AsyncMutex::new(()),
                 sol_send_lock: AsyncMutex::new(()),
+                sol_verified_rpcs: SyncMutex::new(HashSet::new()),
                 mempool_base_override: SyncMutex::new(None),
             }),
         })

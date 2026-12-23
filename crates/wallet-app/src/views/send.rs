@@ -884,7 +884,7 @@ impl WalletApp {
                                     ),
                                     (
                                         "优先费价格".into(),
-                                        format!("{} micro-lamports/CU", res.priority_price),
+                                        format!("{} µLamports/CU", res.priority_price),
                                     ),
                                 ],
                                 fee_note: false,
@@ -892,7 +892,16 @@ impl WalletApp {
                             this.refresh_history(cx);
                             this.refresh_sol(cx);
                         }
-                        Err(e) => s.error = Some(e.to_string()),
+                        Err(e) => {
+                            s.error = Some(e.to_string());
+                            // An expired blockhash can never land on-chain, so
+                            // the cached signed bytes are dead: drop them and let
+                            // the next retry prepare a transaction with a fresh
+                            // blockhash instead of resending the same bytes.
+                            if e.is_expired_blockhash() {
+                                s.sol_prepared = None;
+                            }
+                        }
                     }
                     cx.notify();
                 });

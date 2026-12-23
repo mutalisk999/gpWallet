@@ -107,6 +107,12 @@ pub fn compile_message(
     if entries.first().map(|e| e.key) != Some(payer) {
         return Err(WalletError::other(t("交易账户排序失败")));
     }
+    // Account indexes are encoded as u8, so a legacy transaction cannot carry
+    // more than 256 accounts.
+    debug_assert!(
+        entries.len() <= 256,
+        "legacy transaction exceeds 256 accounts"
+    );
 
     let num_required = entries.iter().filter(|e| e.signer).count();
     let num_readonly_signed = entries.iter().filter(|e| e.signer && !e.writable).count();

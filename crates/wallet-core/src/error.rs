@@ -18,6 +18,9 @@ pub enum WalletError {
     Network(String),
     Unavailable(String),
     Broadcast(String),
+    /// A Solana transaction's blockhash expired before it landed; the signed
+    /// bytes can never be accepted, so retrying them is pointless.
+    BroadcastBlockhashExpired,
     Io(String),
     Crypto,
     Other(String),
@@ -37,6 +40,9 @@ impl fmt::Display for WalletError {
             Self::Network(detail) => f.write_str(&tf("网络请求失败：{}", &[detail])),
             Self::Unavailable(detail) => f.write_str(&tf("服务不可用：{}", &[detail])),
             Self::Broadcast(detail) => f.write_str(&tf("交易广播失败：{}", &[detail])),
+            Self::BroadcastBlockhashExpired => {
+                f.write_str(&tf("交易广播失败：{}", &[t("区块哈希已过期，请重试")]))
+            }
             Self::Io(detail) => f.write_str(&tf("文件读写失败：{}", &[detail])),
             Self::Crypto => f.write_str(t("加密操作失败")),
             Self::Other(msg) => f.write_str(msg),
@@ -49,6 +55,13 @@ impl std::error::Error for WalletError {}
 impl WalletError {
     pub fn other(msg: impl fmt::Display) -> Self {
         Self::Other(msg.to_string())
+    }
+
+    /// True when a Solana broadcast failed because its blockhash expired: the
+    /// signed bytes can never land, so callers must prepare a fresh transaction
+    /// instead of resending the same one.
+    pub fn is_expired_blockhash(&self) -> bool {
+        matches!(self, Self::BroadcastBlockhashExpired)
     }
 }
 

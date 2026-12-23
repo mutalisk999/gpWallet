@@ -157,14 +157,6 @@ impl Settings {
         out
     }
 
-    pub fn sol_faucets_for(&self, network: SolNetwork) -> Vec<String> {
-        network
-            .faucet_urls()
-            .iter()
-            .map(|s| s.to_string())
-            .collect()
-    }
-
     pub fn add_custom_sol_token(&mut self, token: SolTokenInfo) -> bool {
         if self
             .custom_sol_tokens

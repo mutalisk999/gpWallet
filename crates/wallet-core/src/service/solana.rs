@@ -46,20 +46,9 @@ pub enum SolFeeTier {
     Fast,
 }
 
-impl SolFeeTier {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Slow => "慢",
-            Self::Standard => "标准",
-            Self::Fast => "快",
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct SolFeeTierDto {
     pub tier: SolFeeTier,
-    pub label: String,
     pub price_micro_lamports_per_cu: String,
     pub max_fee_lamports: String,
 }
@@ -74,7 +63,6 @@ pub struct SolFeesDto {
 fn sol_fee_tier_dto(tier: SolFeeTier, fee: SolFeeQuote) -> SolFeeTierDto {
     SolFeeTierDto {
         tier,
-        label: tier.label().to_string(),
         price_micro_lamports_per_cu: fee.price_micro_lamports_per_cu.to_string(),
         max_fee_lamports: fee.max_fee_lamports.to_string(),
     }
@@ -94,7 +82,6 @@ pub struct SolAssetsDto {
     pub address: String,
     pub rpc_url: String,
     pub assets: Vec<SolAssetBalanceDto>,
-    pub faucets: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -103,7 +90,6 @@ pub struct SolRpcInfoDto {
     pub current_url: Option<String>,
     pub custom_override: Option<String>,
     pub candidates: Vec<String>,
-    pub faucets: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -156,11 +142,6 @@ pub struct SolSendResult {
 }
 
 impl WalletService {
-    /// Faucet links for `network` (cheap settings snapshot for rendering).
-    pub fn sol_faucets(&self, network: SolNetwork) -> Vec<String> {
-        self.inner.settings.lock().sol_faucets_for(network)
-    }
-
     /// Sync snapshot of Solana RPC selection for the settings / Solana panels.
     pub fn sol_rpc_info(&self, network: SolNetwork) -> SolRpcInfoDto {
         let s = self.inner.settings.lock();
@@ -169,8 +150,23 @@ impl WalletService {
             current_url: s.sol_rpc_for(network),
             custom_override: s.custom_sol_rpc.get(&network).cloned(),
             candidates: s.sol_rpc_candidates(network),
-            faucets: s.sol_faucets_for(network),
         }
+    }
+
+    /// True when `url` already served the expected cluster for `network` this
+    /// session, so polling can skip the `getGenesisHash` round trip.
+    fn sol_rpc_verified(&self, network: SolNetwork, url: &str) -> bool {
+        self.inner
+            .sol_verified_rpcs
+            .lock()
+            .contains(&(network, url.to_string()))
+    }
+
+    fn mark_sol_rpc_verified(&self, network: SolNetwork, url: &str) {
+        self.inner
+            .sol_verified_rpcs
+            .lock()
+            .insert((network, url.to_string()));
     }
 
     /// Force re-probe of all candidate endpoints and select the fastest one.
@@ -192,6 +188,9 @@ impl WalletService {
                 let mut s = svc.inner.settings.lock();
                 s.selected_sol_rpc.insert(network, ranked[0].url.clone());
             }
+            // Ranking probes each endpoint's genesis hash, so the winner is
+            // already verified for this session.
+            svc.mark_sol_rpc_verified(network, &ranked[0].url);
             svc.persist_settings_logged().await;
             Ok(ranked)
         })
@@ -204,6 +203,7 @@ impl WalletService {
             let trimmed = url.trim().to_string();
             let rpc = SolRpc::new(network, &trimmed, svc.inner.http.clone())?;
             rpc.verify_genesis_hash().await?;
+            svc.mark_sol_rpc_verified(network, &trimmed);
             {
                 let mut s = svc.inner.settings.lock();
                 s.custom_sol_rpc.insert(network, trimmed);
@@ -221,6 +221,10 @@ impl WalletService {
     }
 
     /// Resolve a working, genesis-verified RPC endpoint for `network`.
+    ///
+    /// Verification is cached per `(network, URL)` for the session: background
+    /// refreshes run every few seconds and would otherwise pay a `getGenesisHash`
+    /// round trip each time. Sends still verify explicitly before broadcasting.
     pub(crate) async fn resolve_sol_rpc(&self, network: SolNetwork) -> Result<SolRpc> {
         let custom = self
             .inner
@@ -231,12 +235,15 @@ impl WalletService {
             .cloned();
         if let Some(url) = custom {
             let rpc = SolRpc::new(network, &url, self.inner.http.clone())?;
-            rpc.verify_genesis_hash().await.map_err(|e| {
-                WalletError::Network(tf(
-                    "自定义 RPC 不可用：{}。请在设置中更换或恢复自动选择",
-                    &[&e.to_string()],
-                ))
-            })?;
+            if !self.sol_rpc_verified(network, &url) {
+                rpc.verify_genesis_hash().await.map_err(|e| {
+                    WalletError::Network(tf(
+                        "自定义 RPC 不可用：{}。请在设置中更换或恢复自动选择",
+                        &[&e.to_string()],
+                    ))
+                })?;
+                self.mark_sol_rpc_verified(network, &url);
+            }
             return Ok(rpc);
         }
 
@@ -249,7 +256,8 @@ impl WalletService {
             .cloned();
         if let Some(url) = selected {
             if let Ok(rpc) = SolRpc::new(network, &url, self.inner.http.clone()) {
-                if rpc.verify_genesis_hash().await.is_ok() {
+                if self.sol_rpc_verified(network, &url) || rpc.verify_genesis_hash().await.is_ok() {
+                    self.mark_sol_rpc_verified(network, &url);
                     return Ok(rpc);
                 }
             }
@@ -271,9 +279,10 @@ impl WalletService {
             s.selected_sol_rpc.insert(network, best.url.clone());
         }
         self.persist_settings_logged().await;
-        let rpc = SolRpc::new(network, &best.url, self.inner.http.clone())?;
-        rpc.verify_genesis_hash().await?;
-        Ok(rpc)
+        // Ranking probed each endpoint's genesis hash, so the winner is already
+        // verified for this session.
+        self.mark_sol_rpc_verified(network, &best.url);
+        SolRpc::new(network, &best.url, self.inner.http.clone())
     }
 
     /// Refresh the native SOL balance and every known SPL token balance.
@@ -346,13 +355,11 @@ impl WalletService {
                 }
             }
 
-            let faucets = svc.sol_faucets(network);
             Ok(SolAssetsDto {
                 network,
                 address: address_str,
                 rpc_url: rpc.url().to_string(),
                 assets,
-                faucets,
             })
         })
     }
@@ -720,17 +727,6 @@ impl WalletService {
             signature,
             max_fee_lamports: prepared.max_fee_lamports,
             priority_price: prepared.priority_price,
-        })
-    }
-
-    /// Convenience wrapper: prepare + broadcast (no retry reuse). The UI uses
-    /// `sol_prepare_send` / `sol_broadcast` separately so retries resend the same tx.
-    pub fn sol_send(&self, draft: SolDraft) -> Task<SolSendResult> {
-        let svc = self.clone();
-        self.spawn_task(async move {
-            let _send_guard = svc.inner.sol_send_lock.lock().await;
-            let prepared = svc.sol_prepare_inner(draft).await?;
-            svc.sol_broadcast_inner(prepared).await
         })
     }
 }

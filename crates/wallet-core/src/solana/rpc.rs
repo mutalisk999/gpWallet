@@ -82,7 +82,7 @@ fn map_rpc_error(raw: &str) -> WalletError {
     if lower.contains("insufficient funds") || lower.contains("insufficient lamports") {
         WalletError::InsufficientFunds(t("原生币余额不足以支付金额和手续费").into())
     } else if lower.contains("blockhash not found") {
-        WalletError::Broadcast(t("区块哈希已过期，请重试").into())
+        WalletError::BroadcastBlockhashExpired
     } else if lower.contains("already been processed") || lower.contains("already processed") {
         WalletError::Broadcast(t("该交易已在网络中").into())
     } else if lower.contains("transaction simulation failed") {
@@ -493,6 +493,55 @@ mod tests {
         assert_eq!(percentile(&values, 0.9), 5);
         assert_eq!(percentile(&[], 0.5), 0);
         assert_eq!(percentile(&[7], 0.9), 7);
+    }
+
+    /// Classic SPL mints are accepted (decimals parsed from byte 44), while
+    /// Token-2022 mints are rejected before any amount can be sent.
+    #[tokio::test]
+    async fn fetch_mint_info_accepts_classic_and_rejects_token_2022() {
+        use crate::solana::pubkey::{TOKEN_2022_PROGRAM, TOKEN_PROGRAM};
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mint = [3u8; 32];
+        let mut account = vec![0u8; 82];
+        account[44] = 6;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&account);
+
+        let classic = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {"value": {"owner": TOKEN_PROGRAM, "data": [encoded, "base64"]}}
+            })))
+            .mount(&classic)
+            .await;
+        let rpc = SolRpc::new(SolNetwork::Devnet, &classic.uri(), reqwest::Client::new()).unwrap();
+        let info = rpc.fetch_mint_info(&mint).await.unwrap();
+        assert_eq!(info.decimals, 6);
+        assert_eq!(info.token_program, TOKEN_PROGRAM);
+        // The same mock answers the metadata lookup with the mint account,
+        // whose first byte is not MetadataV1, so no symbol is reported.
+        assert_eq!(info.symbol, None);
+
+        let token_2022 = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {"value": {"owner": TOKEN_2022_PROGRAM, "data": [encoded, "base64"]}}
+            })))
+            .mount(&token_2022)
+            .await;
+        let rpc = SolRpc::new(
+            SolNetwork::Devnet,
+            &token_2022.uri(),
+            reqwest::Client::new(),
+        )
+        .unwrap();
+        let err = rpc.fetch_mint_info(&mint).await.unwrap_err();
+        assert!(err.to_string().contains("Token-2022"), "{err}");
     }
 
     #[test]

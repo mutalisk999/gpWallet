@@ -416,4 +416,80 @@ mod tests {
         // A tip behind the receipt block never underflows.
         assert_eq!(evm_confirmations(90, 100), 1);
     }
+
+    /// A Solana transaction that landed but failed still burned a fee; the
+    /// probe must read the real amount back from `getTransaction` instead of
+    /// leaving the upper-bound estimate in history.
+    #[tokio::test]
+    async fn solana_failed_probe_reports_real_fee() {
+        use wiremock::matchers::{body_string_contains, method};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("getSignatureStatuses"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {"value": [{
+                    "slot": 1,
+                    "confirmations": 10,
+                    "err": {"InstructionError": [0, "Custom"]},
+                    "confirmationStatus": "confirmed"
+                }]}
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("getTransaction"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {"meta": {"fee": 5000}}
+            })))
+            .mount(&server)
+            .await;
+
+        let rpc = SolRpc::new(SolNetwork::Devnet, &server.uri(), reqwest::Client::new()).unwrap();
+        let sol_rpcs: HashMap<SolNetwork, SolRpc> =
+            [(SolNetwork::Devnet, rpc)].into_iter().collect();
+        let record = SendRecord {
+            id: "id".into(),
+            chain_kind: ChainKind::Solana,
+            network: crate::history::sol_net_key(SolNetwork::Devnet).into(),
+            asset: "SOL".into(),
+            decimals: 9,
+            amount: "1000000000".into(),
+            to: "recipient".into(),
+            txid: "signature".into(),
+            fee: "7000".into(),
+            created_at: 0,
+            status: TxStatus::Pending,
+            confirmations: 0,
+            error: None,
+            nonce: None,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let svc = crate::service::WalletService::with_data_dir(dir.path().to_path_buf()).unwrap();
+        let probe = probe_record(
+            &record,
+            &HashMap::new(),
+            &sol_rpcs,
+            crate::storage::now_unix(),
+            &svc,
+        )
+        .await
+        .expect("probe yields an update");
+
+        match probe {
+            Probe::Update((txid, status, confirmations, error, fee)) => {
+                assert_eq!(txid, "signature");
+                assert_eq!(status, TxStatus::Failed);
+                assert_eq!(confirmations, 0);
+                assert!(error.as_deref().unwrap_or_default().contains("Solana"));
+                assert_eq!(fee.as_deref(), Some("5000"));
+            }
+            _ => panic!("expected a terminal update"),
+        }
+    }
 }
