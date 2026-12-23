@@ -502,7 +502,13 @@ mod tests {
             data: Vec::new(),
         };
         let err = compile_message(payer, &[ix], &[0u8; 32]).unwrap_err();
-        assert!(err.to_string().contains("签名账户"), "{err}");
+        // `WalletError::other` translates at creation time through the
+        // process-global language, so accept either rendering.
+        let msg = err.to_string();
+        assert!(
+            msg.contains("签名账户") || msg.contains("signer accounts"),
+            "{msg}"
+        );
     }
 
     /// Byte-for-byte comparison against vectors produced by an independent
