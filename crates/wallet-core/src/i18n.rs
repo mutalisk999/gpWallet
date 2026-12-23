@@ -693,6 +693,7 @@ fn en(key: &str) -> Option<&'static str> {
         }
         "交易模拟失败：{}" => "Transaction simulation failed: {}",
         "交易程序地址缺失" => "Missing transaction program address",
+        "交易签名账户数量超出限制" => "Transaction has too many signer accounts",
         "交易账户地址缺失" => "Missing transaction account address",
         "交易账户排序失败" => "Failed to order transaction accounts",
         "交易账户数量超出限制" => "Transaction has too many accounts",

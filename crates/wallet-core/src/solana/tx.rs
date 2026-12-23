@@ -115,6 +115,12 @@ pub fn compile_message(
     }
 
     let num_required = entries.iter().filter(|e| e.signer).count();
+    // The header stores each count in a single byte. The payer is always a
+    // signer, so the two readonly counts stay ≤ 255 automatically; only the
+    // required-signer count can overflow.
+    if num_required > u8::MAX as usize {
+        return Err(WalletError::other(t("交易签名账户数量超出限制")));
+    }
     let num_readonly_signed = entries.iter().filter(|e| e.signer && !e.writable).count();
     let num_readonly_unsigned = entries.iter().filter(|e| !e.signer && !e.writable).count();
 
@@ -419,31 +425,84 @@ mod tests {
         assert!(message.windows(expected.len()).any(|w| w == expected));
     }
 
+    /// A distinct non-signer account key for boundary tests.
+    fn test_account(i: u16) -> AccountMeta {
+        let mut pubkey = [0u8; 32];
+        pubkey[0] = i as u8;
+        pubkey[1] = (i >> 8) as u8;
+        pubkey[2] = 0xAB;
+        AccountMeta {
+            pubkey,
+            is_signer: false,
+            is_writable: false,
+        }
+    }
+
+    fn instruction_with_accounts(accounts: Vec<AccountMeta>) -> SolInstruction {
+        SolInstruction {
+            program_id: [0xCD; 32],
+            accounts,
+            data: Vec::new(),
+        }
+    }
+
     #[test]
     fn rejects_transactions_with_more_than_256_accounts() {
         // u8 account indexes cap a legacy transaction at 256 keys; a larger set
         // must fail instead of silently truncating indexes in release builds.
         let payer = [1u8; 32];
-        let accounts: Vec<AccountMeta> = (0u16..256)
-            .map(|i| {
-                let mut pubkey = [0u8; 32];
-                pubkey[0] = i as u8;
-                pubkey[1] = (i >> 8) as u8;
-                pubkey[2] = 0xAB;
-                AccountMeta {
-                    pubkey,
-                    is_signer: false,
-                    is_writable: false,
-                }
-            })
-            .collect();
+        let accounts: Vec<AccountMeta> = (0u16..256).map(test_account).collect();
+        // payer + program id + 256 accounts = 258 keys.
+        assert!(
+            compile_message(payer, &[instruction_with_accounts(accounts)], &[0u8; 32]).is_err()
+        );
+    }
+
+    #[test]
+    fn accepts_exactly_256_accounts_but_not_more() {
+        // 254 accounts + payer + program id = exactly 256 keys, the maximum a
+        // legacy message can index with u8.
+        let payer = [1u8; 32];
+        let accounts: Vec<AccountMeta> = (0u16..254).map(test_account).collect();
+        let message =
+            compile_message(payer, &[instruction_with_accounts(accounts)], &[0u8; 32]).unwrap();
+        // Header reads [1 required, 0 readonly signers, 255 readonly unsigned],
+        // followed by shortvec(256) = [0x80, 0x02].
+        assert_eq!(&message[..3], &[1, 0, 255]);
+        assert_eq!(&message[3..5], &[0x80, 0x02]);
+
+        // One more account pushes the total to 257 keys and must fail.
+        let accounts: Vec<AccountMeta> = (0u16..255).map(test_account).collect();
+        assert!(
+            compile_message(payer, &[instruction_with_accounts(accounts)], &[0u8; 32]).is_err()
+        );
+    }
+
+    #[test]
+    fn rejects_more_than_255_required_signers() {
+        // The required-signer count lives in a single header byte. 256 keys that
+        // all require a signature fit the key list but overflow the header, so
+        // compilation must fail instead of wrapping the count to 0.
+        let payer = [1u8; 32];
+        let program = [0xCDu8; 32];
+        let mut accounts: Vec<AccountMeta> = (0u16..254).map(test_account).collect();
+        for meta in &mut accounts {
+            meta.is_signer = true;
+        }
+        // Marking the program id itself as a signer makes every key a signer:
+        // payer + program id + 254 accounts = 256 keys, 256 required signatures.
+        accounts.push(AccountMeta {
+            pubkey: program,
+            is_signer: true,
+            is_writable: false,
+        });
         let ix = SolInstruction {
-            program_id: [0xCD; 32],
+            program_id: program,
             accounts,
             data: Vec::new(),
         };
-        // payer + program id + 256 accounts = 258 keys.
-        assert!(compile_message(payer, &[ix], &[0u8; 32]).is_err());
+        let err = compile_message(payer, &[ix], &[0u8; 32]).unwrap_err();
+        assert!(err.to_string().contains("签名账户"), "{err}");
     }
 
     /// Byte-for-byte comparison against vectors produced by an independent
