@@ -332,12 +332,20 @@ async fn probe_record(
             match rpc.signature_status(&rec.txid).await {
                 Ok(Some(status)) => {
                     if status.error.is_some() {
+                        // A transaction that landed but failed still burned its
+                        // fee, so record the real amount instead of the cap.
+                        let fee = rpc
+                            .transaction_fee(&rec.txid)
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|f| f.to_string());
                         return Some(Probe::Update((
                             rec.txid.clone(),
                             TxStatus::Failed,
                             0,
                             Some("交易在链上执行失败（Solana 交易错误），手续费已消耗".into()),
-                            None,
+                            fee,
                         )));
                     }
                     // Solana has no confirmation count comparable to BTC/EVM:

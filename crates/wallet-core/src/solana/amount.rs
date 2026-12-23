@@ -103,6 +103,17 @@ mod tests {
     }
 
     #[test]
+    fn parses_decimals_zero_and_u64_limits() {
+        // decimals = 0: no fractional part is allowed at all.
+        assert_eq!(parse_amount("42", 0).unwrap(), 42);
+        assert!(parse_amount("1.5", 0).is_err());
+        assert_eq!(format_amount(42, 0), "42");
+        // The exact u64 maximum must round-trip; one more must be rejected.
+        assert_eq!(parse_amount("18446744073709551615", 0).unwrap(), u64::MAX);
+        assert!(parse_amount("18446744073709551616", 0).is_err());
+    }
+
+    #[test]
     fn rejects_bad_input() {
         assert!(parse_amount("", 9).is_err());
         assert!(parse_amount("-1", 9).is_err());

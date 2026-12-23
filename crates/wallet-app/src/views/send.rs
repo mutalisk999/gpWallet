@@ -8,6 +8,7 @@ use wallet_core::evm::EvmChain;
 use wallet_core::i18n::{t, tf};
 use wallet_core::service::evm::{AssetKind, EvmFeeTier, EvmFeeTierDto};
 use wallet_core::service::solana::{SolAssetKind, SolFeeTier, SolFeeTierDto};
+use wallet_core::solana::tx::ATA_RENT_LAMPORTS;
 use wallet_core::solana::SolNetwork;
 use wallet_core::WalletError;
 
@@ -28,36 +29,39 @@ fn net_badge(net: BtcNetwork) -> Div {
     }
 }
 
-fn evm_badge(chain: EvmChain) -> Div {
-    if chain.is_testnet() {
-        badge(
-            tf("{} · 测试网", &[t(chain.short_label())]),
-            theme::GREEN_SOFT,
-            theme::GREEN_TEXT,
-        )
+/// Badge for a chain/network: green for testnets, chain-coloured for mainnets.
+fn chain_badge(short: &str, is_testnet: bool, soft: u32, text: u32) -> Div {
+    let label = tf(
+        if is_testnet {
+            "{} · 测试网"
+        } else {
+            "{} · 主网"
+        },
+        &[short],
+    );
+    if is_testnet {
+        badge(label, theme::GREEN_SOFT, theme::GREEN_TEXT)
     } else {
-        badge(
-            tf("{} · 主网", &[t(chain.short_label())]),
-            theme::EVM_SOFT,
-            theme::EVM_TEXT,
-        )
+        badge(label, soft, text)
     }
 }
 
+fn evm_badge(chain: EvmChain) -> Div {
+    chain_badge(
+        t(chain.short_label()),
+        chain.is_testnet(),
+        theme::EVM_SOFT,
+        theme::EVM_TEXT,
+    )
+}
+
 fn sol_badge(net: SolNetwork) -> Div {
-    if net.is_testnet() {
-        badge(
-            tf("{} · 测试网", &[t(net.short_label())]),
-            theme::GREEN_SOFT,
-            theme::GREEN_TEXT,
-        )
-    } else {
-        badge(
-            tf("{} · 主网", &[t(net.short_label())]),
-            theme::SOL_SOFT,
-            theme::SOL_TEXT,
-        )
-    }
+    chain_badge(
+        t(net.short_label()),
+        net.is_testnet(),
+        theme::SOL_SOFT,
+        theme::SOL_TEXT,
+    )
 }
 
 impl WalletApp {
@@ -876,10 +880,7 @@ impl WalletApp {
                                 lines: vec![
                                     (
                                         "手续费上限".into(),
-                                        format!(
-                                            "{} SOL",
-                                            fmt_units(&res.max_fee_lamports, 9)
-                                        ),
+                                        format!("{} SOL", fmt_units(&res.max_fee_lamports, 9)),
                                     ),
                                     (
                                         "优先费价格".into(),
@@ -969,7 +970,9 @@ impl WalletApp {
                     .child(evm_badge(*chain))
                     .into_any_element(),
             ),
-            SendMode::Sol { network, symbol, .. } => (
+            SendMode::Sol {
+                network, symbol, ..
+            } => (
                 tf("发送 {}", &[symbol.as_str()]),
                 div()
                     .flex()
@@ -1106,8 +1109,7 @@ impl WalletApp {
                     let text = match tier_dtos[i] {
                         Some(tier) => format!(
                             "{} {} µLamports/CU",
-                            label,
-                            tier.price_micro_lamports_per_cu
+                            label, tier.price_micro_lamports_per_cu
                         ),
                         None => format!("{label} --"),
                     };
@@ -1141,8 +1143,9 @@ impl WalletApp {
                         }),
                 )
                 .child(fee_row)
-                .child(faint(t(
-                    "三档优先费来自当前 RPC 的最近区块；SPL 转账如需为收款方创建代币账户，会额外消耗约 0.00204 SOL 租金。",
+                .child(faint(tf(
+                    "三档优先费来自当前 RPC 的最近区块；SPL 转账如需为收款方创建代币账户，会额外消耗约 {} SOL 租金。",
+                    &[&fmt_units(&ATA_RENT_LAMPORTS.to_string(), 9)],
                 )));
             if let Some(err) = &self.sol_fees_err {
                 c = c.child(faint(tf("手续费获取失败：{}", &[err.as_str()])));
@@ -1351,7 +1354,10 @@ impl WalletApp {
             if d.needs_ata {
                 box_el = box_el.child(kv_row(
                     t("接收方代币账户"),
-                    t("需创建（约 0.00204 SOL 租金）").to_string(),
+                    tf(
+                        "需创建（约 {} SOL 租金）",
+                        &[&fmt_units(&ATA_RENT_LAMPORTS.to_string(), 9)],
+                    ),
                     false,
                 ));
             }
@@ -1489,10 +1495,7 @@ impl WalletApp {
         };
         let content: AnyElement = if let Some(outcome) = &send.outcome {
             self.render_send_result(outcome, cx)
-        } else if send.btc_draft.is_some()
-            || send.evm_draft.is_some()
-            || send.sol_draft.is_some()
-        {
+        } else if send.btc_draft.is_some() || send.evm_draft.is_some() || send.sol_draft.is_some() {
             self.render_send_confirm(cx)
         } else {
             self.render_send_form(cx)

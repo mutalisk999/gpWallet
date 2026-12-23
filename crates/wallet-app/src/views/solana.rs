@@ -111,12 +111,17 @@ impl WalletApp {
         .detach();
     }
 
-    pub(crate) fn remove_custom_sol_token(&mut self, mint: String, cx: &mut Context<Self>) {
-        let network = self.sol_network;
+    pub(crate) fn remove_custom_sol_token(
+        &mut self,
+        network: SolNetwork,
+        mint: String,
+        cx: &mut Context<Self>,
+    ) {
         if self.service.sol_remove_custom_token(network, &mint) {
             self.notify_toast(t("已移除自定义 SPL 代币"), false, cx);
-            self.refresh_sol(cx);
-            self.sol_rpc_info = Some(self.service.sol_rpc_info(network));
+            if self.sol_network == network {
+                self.refresh_sol(cx);
+            }
         }
         cx.notify();
     }
@@ -133,7 +138,7 @@ impl WalletApp {
             cx.notify();
             return;
         }
-        let network = self.sol_network;
+        let network = self.settings_sol_network;
         self.sol_rpc_busy = true;
         self.sol_rpc_err = None;
         self.sol_rpc_seq += 1;
@@ -153,7 +158,8 @@ impl WalletApp {
                     Ok(()) => {
                         this.sol_probes = None;
                         this.sol_rpc_err = None;
-                        this.sol_rpc_info = Some(this.service.sol_rpc_info(this.sol_network));
+                        this.sol_rpc_info =
+                            Some(this.service.sol_rpc_info(this.settings_sol_network));
                         this.notify_toast(t("自定义 RPC 已验证并启用"), false, cx);
                         if this.sol_network == network {
                             this.refresh_sol(cx);
@@ -173,7 +179,7 @@ impl WalletApp {
         if self.sol_rpc_busy {
             return;
         }
-        let network = self.sol_network;
+        let network = self.settings_sol_network;
         self.sol_rpc_busy = true;
         self.sol_probes = None;
         self.sol_rpc_err = None;
@@ -195,16 +201,21 @@ impl WalletApp {
                         let best = ranked.first().map(|p| p.url.clone()).unwrap_or_default();
                         this.sol_probes = Some(ranked);
                         this.sol_rpc_err = None;
-                        this.sol_rpc_info = Some(this.service.sol_rpc_info(this.sol_network));
+                        this.sol_rpc_info =
+                            Some(this.service.sol_rpc_info(this.settings_sol_network));
                         this.notify_toast(
                             tf("测速完成，已选择最优节点：{}", &[&short_addr(&best)]),
                             false,
                             cx,
                         );
+                        if this.sol_network == network {
+                            this.refresh_sol(cx);
+                        }
                     }
                     Err(e) => {
                         this.sol_rpc_err = Some(e.to_string());
-                        this.sol_rpc_info = Some(this.service.sol_rpc_info(this.sol_network));
+                        this.sol_rpc_info =
+                            Some(this.service.sol_rpc_info(this.settings_sol_network));
                         cx.notify();
                     }
                 }
@@ -217,13 +228,15 @@ impl WalletApp {
         if self.sol_rpc_busy {
             return;
         }
-        let network = self.sol_network;
+        let network = self.settings_sol_network;
         self.service.sol_clear_custom_rpc(network);
         self.sol_probes = None;
         self.sol_rpc_err = None;
         self.sol_rpc_info = Some(self.service.sol_rpc_info(network));
         self.notify_toast(t("已恢复自动选择 RPC 节点"), false, cx);
-        self.refresh_sol(cx);
+        if self.sol_network == network {
+            self.refresh_sol(cx);
+        }
     }
 
     fn sol_asset_row(
@@ -355,11 +368,7 @@ impl WalletApp {
             .into_any_element()
     }
 
-    pub(crate) fn render_solana(
-        &self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(crate) fn render_solana(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let network = self.sol_network;
 
         let header = page_header(

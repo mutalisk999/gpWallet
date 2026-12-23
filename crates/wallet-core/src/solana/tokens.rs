@@ -98,14 +98,35 @@ pub fn tokens_for_network(network: SolNetwork, custom: &[SolTokenInfo]) -> Vec<S
 
 /// Validate a user-supplied mint address and return its canonical form.
 pub fn parse_mint_address(input: &str) -> Result<String> {
-    let pk = parse_pubkey(input)
-        .map_err(|_| WalletError::InvalidAddress(t("代币铸造地址应为 32 字节 base58 地址").into()))?;
+    let pk = parse_pubkey(input).map_err(|_| {
+        WalletError::InvalidAddress(t("代币铸造地址应为 32 字节 base58 地址").into())
+    })?;
     Ok(pubkey_to_string(&pk))
 }
 
 /// True when the account owner is one of the supported SPL token programs.
 pub fn is_valid_token_program(owner: &str) -> bool {
     owner == TOKEN_PROGRAM || owner == TOKEN_2022_PROGRAM
+}
+
+/// Accept only classic SPL Token mints for import.
+///
+/// Token-2022 mints may carry transfer-fee or transfer-hook extensions that
+/// change the amount the recipient actually receives, and the wallet cannot
+/// preview that difference. Rejecting them keeps every send exact instead of
+/// silently delivering less than the confirmed amount.
+pub fn ensure_supported_mint_program(owner: &str) -> Result<()> {
+    if owner == TOKEN_PROGRAM {
+        return Ok(());
+    }
+    if owner == TOKEN_2022_PROGRAM {
+        return Err(WalletError::InvalidData(
+            t("暂不支持 Token-2022 铸造的代币，请使用经典 SPL Token").into(),
+        ));
+    }
+    Err(WalletError::InvalidData(
+        t("该地址不是 SPL Token 或 Token-2022 铸造账户").into(),
+    ))
 }
 
 #[cfg(test)]
@@ -182,5 +203,13 @@ mod tests {
         assert!(is_valid_token_program(TOKEN_PROGRAM));
         assert!(is_valid_token_program(TOKEN_2022_PROGRAM));
         assert!(!is_valid_token_program("11111111111111111111111111111111"));
+    }
+
+    #[test]
+    fn import_accepts_only_classic_spl_mints() {
+        assert!(ensure_supported_mint_program(TOKEN_PROGRAM).is_ok());
+        let err = ensure_supported_mint_program(TOKEN_2022_PROGRAM).unwrap_err();
+        assert!(err.to_string().contains("Token-2022"), "{err}");
+        assert!(ensure_supported_mint_program("11111111111111111111111111111111").is_err());
     }
 }

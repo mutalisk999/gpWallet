@@ -32,19 +32,22 @@ impl WalletApp {
         cx.notify();
     }
 
-    pub(crate) fn set_settings_sol_network(
-        &mut self,
-        network: SolNetwork,
-        cx: &mut Context<Self>,
-    ) {
-        if self.sol_rpc_busy || self.sol_network == network {
+    pub(crate) fn set_settings_sol_network(&mut self, network: SolNetwork, cx: &mut Context<Self>) {
+        if self.sol_rpc_busy {
+            // Silently ignoring the click looks like a broken chip; say why.
+            self.notify_toast(t("正在测速或验证 RPC，请稍候"), false, cx);
             return;
         }
+        // The Settings page keeps its own network selection (mirroring the EVM
+        // chain selector) so inspecting another cluster does not switch the
+        // Solana panel, its send context or trigger a balance refresh.
+        self.settings_sol_network = network;
+        // Re-read even when the chip is already selected so a stale card recovers.
         self.sol_rpc_info = Some(self.service.sol_rpc_info(network));
         self.sol_probes = None;
         self.sol_rpc_err = None;
         self.sol_rpc_seq += 1;
-        self.set_sol_network(network, cx);
+        cx.notify();
     }
 
     pub(crate) fn reload_rpc_info(&mut self, cx: &mut Context<Self>) {
@@ -436,7 +439,7 @@ impl WalletApp {
         }
 
         // ---- Solana RPC card ----
-        let sol_net = self.sol_network;
+        let sol_net = self.settings_sol_network;
         let sol_fallback;
         let sol_info = match self.sol_rpc_info.as_ref().filter(|i| i.network == sol_net) {
             Some(info) => info,
@@ -480,6 +483,9 @@ impl WalletApp {
                     }),
             )
             .child(sol_net_row)
+            .child(faint(t(
+                "设置页的网络选择仅影响本页；Solana 面板的网络请在面板顶部切换。",
+            )))
             .child(muted(tf(
                 "节点候选为 Solana 公共 RPC，已通过 genesis hash 校验，并按延迟排序。当前网络：{}。",
                 &[t(sol_net.label())],
@@ -608,30 +614,38 @@ impl WalletApp {
                 }
             }
             None => {
-                sol_rpc_card = sol_rpc_card.child(div().flex().flex_col().gap_1().children(
-                    sol_info.candidates.iter().take(12).enumerate().map(|(i, url)| {
-                        let is_current = sol_info.current_url.as_deref() == Some(url.as_str());
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .px(px(10.))
-                            .py(px(6.))
-                            .rounded(px(6.))
-                            .bg(rgb(if is_current {
-                                theme::ACCENT_SOFT
-                            } else {
-                                theme::INPUT_BG
-                            }))
-                            .child(faint(format!("{:02}", i + 1)))
-                            .child(mono_dim(url.clone()).min_w(px(0.)).flex_1())
-                            .when(is_current, |d| {
-                                d.child(badge(t("当前"), theme::ACCENT, theme::WHITE))
-                            })
-                            .into_any_element()
-                    }),
-                ));
+                sol_rpc_card = sol_rpc_card.child(
+                    div().flex().flex_col().gap_1().children(
+                        sol_info
+                            .candidates
+                            .iter()
+                            .take(12)
+                            .enumerate()
+                            .map(|(i, url)| {
+                                let is_current =
+                                    sol_info.current_url.as_deref() == Some(url.as_str());
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .px(px(10.))
+                                    .py(px(6.))
+                                    .rounded(px(6.))
+                                    .bg(rgb(if is_current {
+                                        theme::ACCENT_SOFT
+                                    } else {
+                                        theme::INPUT_BG
+                                    }))
+                                    .child(faint(format!("{:02}", i + 1)))
+                                    .child(mono_dim(url.clone()).min_w(px(0.)).flex_1())
+                                    .when(is_current, |d| {
+                                        d.child(badge(t("当前"), theme::ACCENT, theme::WHITE))
+                                    })
+                                    .into_any_element()
+                            }),
+                    ),
+                );
                 if sol_info.candidates.is_empty() {
                     sol_rpc_card = sol_rpc_card.child(faint(t("暂无候选节点，点击「重新测速」")));
                 }
@@ -699,15 +713,14 @@ impl WalletApp {
                             )
                             .on_click(cx.listener(
                                 move |this, _: &ClickEvent, _, cx| {
-                                    this.remove_custom_sol_token(mint.clone(), cx);
+                                    this.remove_custom_sol_token(sol_net, mint.clone(), cx);
                                 },
                             )),
                         )
                         .into_any_element()
                 })
                 .collect();
-            sol_token_card =
-                sol_token_card.child(div().flex().flex_col().gap_2().children(rows));
+            sol_token_card = sol_token_card.child(div().flex().flex_col().gap_2().children(rows));
         }
 
         // ---- About / data card ----

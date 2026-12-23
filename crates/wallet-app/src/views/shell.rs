@@ -214,13 +214,7 @@ impl WalletApp {
                                 Tab::Evm,
                                 cx,
                             ))
-                            .child(self.nav_item(
-                                "nav-sol",
-                                "Solana",
-                                theme::SOL,
-                                Tab::Solana,
-                                cx,
-                            ))
+                            .child(self.nav_item("nav-sol", "Solana", theme::SOL, Tab::Solana, cx))
                             .child(self.nav_item(
                                 "nav-history",
                                 t("发送记录"),

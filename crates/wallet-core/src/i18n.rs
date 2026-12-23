@@ -746,10 +746,17 @@ fn en(key: &str) -> Option<&'static str> {
         "重新测速" => "Re-probe",
         "铸造 {}" => "Mint {}",
         "铸造账户数据过短" => "Mint account data is too short",
-        "需创建（约 0.00204 SOL 租金）" => "Will be created (about 0.00204 SOL rent)",
-        "三档优先费来自当前 RPC 的最近区块；SPL 转账如需为收款方创建代币账户，会额外消耗约 0.00204 SOL 租金。" => {
-            "Tiers come from recent blocks on the current RPC; SPL transfers that must create the recipient's token account cost about 0.00204 SOL in rent."
+        "需创建（约 {} SOL 租金）" => "Will be created (about {} SOL rent)",
+        "三档优先费来自当前 RPC 的最近区块；SPL 转账如需为收款方创建代币账户，会额外消耗约 {} SOL 租金。" => {
+            "Tiers come from recent blocks on the current RPC; SPL transfers that must create the recipient's token account cost about {} SOL in rent."
         }
+        "暂不支持 Token-2022 铸造的代币，请使用经典 SPL Token" => {
+            "Token-2022 mints are not supported yet; use a classic SPL Token mint"
+        }
+        "设置页的网络选择仅影响本页；Solana 面板的网络请在面板顶部切换。" => {
+            "The network chosen here only affects this page; switch the Solana panel's network at the top of that panel."
+        }
+        "正在测速或验证 RPC，请稍候" => "Probing or verifying the RPC, please wait",
         "管理 {} 中手动导入的 SPL 代币（按铸造地址）。USDT/USDC 等内置代币无需添加，可在 Solana 面板的「添加代币」中导入新的铸造地址。" => {
             "Manage SPL tokens imported manually for {} (by mint address). Built-in tokens such as USDT/USDC need no import; add new mints from the Solana panel's \"Add Token\"."
         }

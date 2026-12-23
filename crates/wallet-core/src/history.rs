@@ -15,8 +15,9 @@ const HISTORY_VERSION: u32 = 1;
 pub const CONFIRMATION_TARGET: u32 = 6;
 /// Age after which a BTC transaction not found by mempool.space is marked failed.
 pub const BTC_NOT_FOUND_TIMEOUT_SECS: u64 = 600;
-/// Age after which a Solana transaction unknown to the cluster is marked failed
-/// (its blockhash has certainly expired by then).
+/// Age after which a Solana transaction unknown to the cluster is marked failed.
+/// A blockhash is valid for about 150 slots (~60–90 s); 180 s leaves a wide
+/// margin, after which an unseen signature can no longer land.
 pub const SOL_NOT_FOUND_TIMEOUT_SECS: u64 = 180;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,12 +108,15 @@ impl SendRecord {
 
     pub fn explorer_url(&self) -> Option<String> {
         match self.chain_kind {
-            ChainKind::Btc => btc_network_from_key(&self.network)
-                .map(|n| n.explorer_tx_url(&self.txid)),
-            ChainKind::Evm => evm_chain_from_key(&self.network)
-                .map(|c| c.explorer_tx_url(&self.txid)),
-            ChainKind::Solana => sol_network_from_key(&self.network)
-                .map(|n| n.explorer_tx_url(&self.txid)),
+            ChainKind::Btc => {
+                btc_network_from_key(&self.network).map(|n| n.explorer_tx_url(&self.txid))
+            }
+            ChainKind::Evm => {
+                evm_chain_from_key(&self.network).map(|c| c.explorer_tx_url(&self.txid))
+            }
+            ChainKind::Solana => {
+                sol_network_from_key(&self.network).map(|n| n.explorer_tx_url(&self.txid))
+            }
         }
     }
 }
@@ -306,7 +310,10 @@ mod tests {
         r.chain_kind = ChainKind::Solana;
         r.network = sol_net_key(SolNetwork::Devnet).into();
         assert!(r.explorer_url().unwrap().contains("cluster=devnet"));
-        assert_eq!(sol_network_from_key("sol-mainnet"), Some(SolNetwork::Mainnet));
+        assert_eq!(
+            sol_network_from_key("sol-mainnet"),
+            Some(SolNetwork::Mainnet)
+        );
         assert_eq!(
             btc_network_from_key("btc-mainnet"),
             Some(BtcNetwork::Mainnet)

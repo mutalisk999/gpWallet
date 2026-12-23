@@ -128,7 +128,9 @@ mod tests {
         // Path m/44'/501'/0'/0' (the Phantom/Solflare default). The secret key
         // is checked against an independent SLIP-0010 implementation, and the
         // address uses ed25519-dalek's RFC 8032 canonical compressed encoding
-        // (which the SLIP-0010 public-key vectors below also exercise).
+        // (which the SLIP-0010 public-key vectors below also exercise). The
+        // final address was additionally reproduced with Python's
+        // `cryptography` ed25519 implementation from the same secret seed.
         const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
         let seed = crate::mnemonic::seed_from_phrase(PHRASE, "").unwrap();
         let secret = derive_sol_secret(&seed).unwrap();

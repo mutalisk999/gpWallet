@@ -166,7 +166,11 @@ impl Settings {
     }
 
     pub fn add_custom_sol_token(&mut self, token: SolTokenInfo) -> bool {
-        if self.custom_sol_tokens.iter().any(|t| t.key() == token.key()) {
+        if self
+            .custom_sol_tokens
+            .iter()
+            .any(|t| t.key() == token.key())
+        {
             return false;
         }
         if self.custom_sol_token_count(token.network) >= MAX_CUSTOM_TOKENS_PER_CHAIN {

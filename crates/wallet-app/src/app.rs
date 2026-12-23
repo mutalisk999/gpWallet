@@ -196,6 +196,8 @@ pub struct WalletApp {
     pub(crate) add_sol_token_seq: u64,
 
     // Solana settings
+    /// Network selected on the Settings page (independent from the Solana panel).
+    pub(crate) settings_sol_network: SolNetwork,
     pub(crate) sol_rpc_info: Option<SolRpcInfoDto>,
     pub(crate) sol_probes: Option<Vec<ProbedRpc>>,
     pub(crate) sol_rpc_busy: bool,
@@ -298,11 +300,8 @@ impl WalletApp {
             cx,
         );
         let sol_token_mint_input = make_input(t("SPL 代币铸造地址（base58）"), false, cx);
-        let sol_token_symbol_input = make_input(
-            t("可选：代币符号（铸造账户无元数据时手动填写）"),
-            false,
-            cx,
-        );
+        let sol_token_symbol_input =
+            make_input(t("可选：代币符号（铸造账户无元数据时手动填写）"), false, cx);
         let custom_rpc_input = make_input(t("自定义 RPC 地址（https://...）"), false, cx);
         let sol_rpc_input = make_input(t("Solana 自定义 RPC 地址（https://...）"), false, cx);
 
@@ -461,6 +460,7 @@ impl WalletApp {
             sol_address: None,
             add_sol_token: None,
             add_sol_token_seq: 0,
+            settings_sol_network: sol_network,
             sol_rpc_info: None,
             sol_probes: None,
             sol_rpc_busy: false,
@@ -727,6 +727,7 @@ impl WalletApp {
         self.history_filter = None;
         self.settings_chain = self.evm_chain;
         self.rpc_info = Some(self.service.evm_rpc_info(self.settings_chain));
+        self.settings_sol_network = self.sol_network;
         self.sol_rpc_info = Some(self.service.sol_rpc_info(self.sol_network));
         self.refresh_btc(cx);
         if self.history.iter().any(|r| r.needs_refresh()) {
@@ -778,9 +779,13 @@ impl WalletApp {
         self.sol_fees = None;
         self.sol_fees_err = None;
         self.sol_err = None;
+        self.sol_loading = false;
         self.add_sol_token = None;
         self.sol_rpc_info = None;
         self.sol_probes = None;
+        self.sol_rpc_busy = false;
+        self.sol_rpc_err = None;
+        self.settings_sol_network = self.sol_network;
         self.add_token = None;
         self.send = None;
         self.rpc_info = None;
@@ -968,6 +973,16 @@ impl WalletApp {
         .detach();
     }
 
+    /// Polling entry point: skips a tick while a refresh is still in flight, so
+    /// a slow RPC cannot accumulate overlapping requests. Manual refreshes call
+    /// `refresh_sol` directly and supersede any in-flight one via the sequence.
+    pub(crate) fn poll_sol(&mut self, cx: &mut Context<Self>) {
+        if self.sol_loading {
+            return;
+        }
+        self.refresh_sol(cx);
+    }
+
     pub(crate) fn refresh_sol(&mut self, cx: &mut Context<Self>) {
         if !self.service.is_unlocked() {
             return;
@@ -1066,7 +1081,7 @@ impl WalletApp {
                     match this.tab {
                         Tab::Btc => this.refresh_btc(cx),
                         Tab::Evm => this.refresh_evm(cx),
-                        Tab::Solana => this.refresh_sol(cx),
+                        Tab::Solana => this.poll_sol(cx),
                         Tab::History => {
                             if this.history.iter().any(|r| r.needs_refresh()) {
                                 this.refresh_history(cx);

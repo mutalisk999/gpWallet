@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 /// Solana networks supported by the wallet.
+///
+/// Each cluster is pinned by its genesis hash (see [`SolNetwork::genesis_hash`])
+/// and ships with built-in public RPC endpoints ([`SolNetwork::rpc_candidates`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SolNetwork {
     Mainnet,

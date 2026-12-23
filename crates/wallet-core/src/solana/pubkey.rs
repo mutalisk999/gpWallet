@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use curve25519_dalek::edwards::CompressedEdwardsY;
 use sha2::{Digest, Sha256};
 
@@ -52,18 +54,26 @@ fn is_on_curve(bytes: &[u8; 32]) -> bool {
     CompressedEdwardsY(*bytes).decompress().is_some()
 }
 
-/// Derive a program address from seeds (fails when the result is on-curve).
-pub fn create_program_address(seeds: &[&[u8]], program: &Pubkey) -> Result<Pubkey> {
+/// Hash seeds plus an optional bump seed (applied last) into an address candidate.
+fn hash_program_address(seeds: &[&[u8]], bump: Option<u8>, program: &Pubkey) -> Pubkey {
     let mut hasher = Sha256::new();
     for seed in seeds {
-        if seed.len() > 32 {
-            return Err(WalletError::InvalidData(t("派生地址种子过长").into()));
-        }
         hasher.update(seed);
+    }
+    if let Some(bump) = bump {
+        hasher.update([bump]);
     }
     hasher.update(program);
     hasher.update(PDA_MARKER);
-    let hash: [u8; 32] = hasher.finalize().into();
+    hasher.finalize().into()
+}
+
+/// Derive a program address from seeds (fails when the result is on-curve).
+pub fn create_program_address(seeds: &[&[u8]], program: &Pubkey) -> Result<Pubkey> {
+    if seeds.iter().any(|seed| seed.len() > 32) {
+        return Err(WalletError::InvalidData(t("派生地址种子过长").into()));
+    }
+    let hash = hash_program_address(seeds, None, program);
     if is_on_curve(&hash) {
         return Err(WalletError::InvalidData(t("派生地址无效").into()));
     }
@@ -72,37 +82,55 @@ pub fn create_program_address(seeds: &[&[u8]], program: &Pubkey) -> Result<Pubke
 
 /// Find a valid program-derived address and its bump seed.
 pub fn find_program_address(seeds: &[&[u8]], program: &Pubkey) -> (Pubkey, u8) {
+    // An over-long seed can never derive, so reject it up front (this call
+    // has no Result to report through).
+    assert!(
+        seeds.iter().all(|seed| seed.len() <= 32),
+        "find_program_address: seed longer than 32 bytes"
+    );
+    // Hash directly instead of rebuilding a seed list for every bump.
     for bump in (0u8..=255).rev() {
-        let bump_seed = [bump];
-        let mut all: Vec<&[u8]> = seeds.to_vec();
-        all.push(&bump_seed);
-        if let Ok(address) = create_program_address(&all, program) {
-            return (address, bump);
+        let hash = hash_program_address(seeds, Some(bump), program);
+        if !is_on_curve(&hash) {
+            return (hash, bump);
         }
     }
-    // SHA-256 outputs are effectively random, so this is unreachable.
-    (create_program_address(seeds, program).unwrap_or(*program), 0)
+    // SHA-256 outputs are uniformly random, so 256 consecutive on-curve hashes
+    // are impossible in practice. Fail loudly instead of silently returning a
+    // plausible-looking but wrong address (such as the program id itself).
+    panic!("find_program_address: no valid bump seed after 256 attempts")
 }
 
 /// Associated token account for `wallet` and `mint` under `token_program`.
-pub fn associated_token_address(
-    wallet: &Pubkey,
-    mint: &Pubkey,
-    token_program: &Pubkey,
-) -> Pubkey {
+pub fn associated_token_address(wallet: &Pubkey, mint: &Pubkey, token_program: &Pubkey) -> Pubkey {
     let (address, _bump) = find_program_address(&[wallet, token_program, mint], &ata_program_id());
     address
 }
 
 /// Metaplex metadata account for `mint`.
 pub fn metadata_address(mint: &Pubkey) -> Pubkey {
-    let metaplex = program_id(METAPLEX_PROGRAM).unwrap_or([0u8; 32]);
+    let metaplex = metaplex_program_id();
     let (address, _bump) = find_program_address(&[b"metadata", &metaplex, mint], &metaplex);
     address
 }
 
+/// Decode a hard-coded program id once.
+///
+/// These constants are compile-time strings; a typo must be a loud failure,
+/// never a silent fallback to the System Program (which would derive accounts
+/// under the wrong program while still looking valid).
+fn cached_program_id(cell: &'static OnceLock<Pubkey>, encoded: &str) -> Pubkey {
+    *cell.get_or_init(|| program_id(encoded).expect("hard-coded program id must be valid base58"))
+}
+
+fn metaplex_program_id() -> Pubkey {
+    static ID: OnceLock<Pubkey> = OnceLock::new();
+    cached_program_id(&ID, METAPLEX_PROGRAM)
+}
+
 pub fn ata_program_id() -> Pubkey {
-    program_id(ATA_PROGRAM).unwrap_or([0u8; 32])
+    static ID: OnceLock<Pubkey> = OnceLock::new();
+    cached_program_id(&ID, ATA_PROGRAM)
 }
 
 pub fn system_program_id() -> Pubkey {
@@ -110,11 +138,13 @@ pub fn system_program_id() -> Pubkey {
 }
 
 pub fn token_program_id() -> Pubkey {
-    program_id(TOKEN_PROGRAM).unwrap_or([0u8; 32])
+    static ID: OnceLock<Pubkey> = OnceLock::new();
+    cached_program_id(&ID, TOKEN_PROGRAM)
 }
 
 pub fn token_2022_program_id() -> Pubkey {
-    program_id(TOKEN_2022_PROGRAM).unwrap_or([0u8; 32])
+    static ID: OnceLock<Pubkey> = OnceLock::new();
+    cached_program_id(&ID, TOKEN_2022_PROGRAM)
 }
 
 #[cfg(test)]
@@ -161,8 +191,9 @@ mod tests {
         let (derived, bump) = find_program_address(&[&wallet, &token, &mint], &ata_program_id());
         assert_eq!(derived, a);
         let bump_seed = [bump];
-        let recreated = create_program_address(&[&wallet, &token, &mint, &bump_seed], &ata_program_id())
-            .expect("bump seed yields an off-curve address");
+        let recreated =
+            create_program_address(&[&wallet, &token, &mint, &bump_seed], &ata_program_id())
+                .expect("bump seed yields an off-curve address");
         assert_eq!(recreated, derived);
     }
 }

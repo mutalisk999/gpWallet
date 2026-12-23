@@ -14,10 +14,8 @@ use crate::evm::rpc::parse_rpc_url;
 use crate::i18n::{t, tf};
 use crate::solana::amount::sanitize_symbol;
 use crate::solana::network::SolNetwork;
-use crate::solana::pubkey::{
-    metadata_address, pubkey_to_string, Pubkey, TOKEN_2022_PROGRAM, TOKEN_PROGRAM,
-};
-use crate::solana::tokens::MAX_TOKEN_DECIMALS;
+use crate::solana::pubkey::{metadata_address, pubkey_to_string, Pubkey};
+use crate::solana::tokens::{ensure_supported_mint_program, MAX_TOKEN_DECIMALS};
 use crate::solana::tx::{priority_fee_lamports, BASE_FEE_LAMPORTS, DEFAULT_CU_LIMIT};
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(25);
@@ -148,9 +146,9 @@ impl SolRpc {
     /// Verify that the endpoint serves the expected cluster.
     pub async fn verify_genesis_hash(&self) -> Result<()> {
         let value = self.request("getGenesisHash", json!([])).await?;
-        let hash = value
-            .as_str()
-            .ok_or_else(|| WalletError::InvalidData(t("Solana RPC 返回的 genesis hash 无效").into()))?;
+        let hash = value.as_str().ok_or_else(|| {
+            WalletError::InvalidData(t("Solana RPC 返回的 genesis hash 无效").into())
+        })?;
         if hash != self.network.genesis_hash() {
             return Err(WalletError::Network(tf(
                 "Solana RPC 节点 genesis hash 不匹配（期望 {}，实际 {}）",
@@ -198,11 +196,10 @@ impl SolRpc {
             .get("owner")
             .and_then(|o| o.as_str())
             .ok_or_else(|| WalletError::InvalidData(t("代币铸造地址不存在").into()))?;
-        if owner != TOKEN_PROGRAM && owner != TOKEN_2022_PROGRAM {
-            return Err(WalletError::InvalidData(
-                t("该地址不是 SPL Token 或 Token-2022 铸造账户").into(),
-            ));
-        }
+        // Only classic SPL Token mints are accepted: Token-2022 extensions can
+        // change the amount the recipient receives, which the wallet cannot
+        // preview, so such mints are rejected instead of silently mis-sending.
+        ensure_supported_mint_program(owner)?;
         let encoded = info
             .get("data")
             .and_then(|d| d.get(0))
@@ -242,7 +239,9 @@ impl SolRpc {
             .ok()?;
         let info = value.get("value").filter(|v| !v.is_null())?;
         let encoded = info.get("data")?.get(0)?.as_str()?;
-        let data = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok()?;
         parse_metadata_symbol(&data)
     }
 
@@ -307,6 +306,8 @@ impl SolRpc {
     }
 
     /// Status of `signature`; `None` when the cluster does not know it yet.
+    /// `searchTransactionHistory` covers signatures older than the recent
+    /// status cache, which matters for records refreshed after a restart.
     pub async fn signature_status(&self, signature: &str) -> Result<Option<SolTxStatus>> {
         let value = self
             .request(

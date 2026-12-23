@@ -62,7 +62,14 @@ fn live_readonly_smoke() {
             .unwrap()
             .unwrap();
         assert_eq!(assets.network, network);
-        assert!(matches!(assets.assets[0].asset, SolAssetKind::Native));
+        // Native SOL must be listed; its position is not part of the contract.
+        assert!(
+            assets
+                .assets
+                .iter()
+                .any(|a| matches!(a.asset, SolAssetKind::Native)),
+            "native SOL missing from {network:?} assets"
+        );
         println!(
             "Solana {} rpc={} assets={:?}",
             network.short_label(),

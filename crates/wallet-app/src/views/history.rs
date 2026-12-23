@@ -3,8 +3,8 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use wallet_core::history::{
-    btc_network_from_key, evm_chain_from_key, sol_network_from_key, ChainKind, SendRecord, TxStatus,
-    CONFIRMATION_TARGET,
+    btc_network_from_key, evm_chain_from_key, sol_network_from_key, ChainKind, SendRecord,
+    TxStatus, CONFIRMATION_TARGET,
 };
 use wallet_core::i18n::{t, tf};
 
@@ -13,8 +13,21 @@ use crate::theme;
 use crate::widgets;
 use crate::widgets::*;
 
+/// "{} · 测试网" / "{} · 主网" composition shared by the EVM / Solana arms.
+fn composed_label(name: &str, is_testnet: bool) -> String {
+    tf(
+        if is_testnet {
+            "{} · 测试网"
+        } else {
+            "{} · 主网"
+        },
+        &[name],
+    )
+}
+
 fn record_network_label(rec: &SendRecord) -> String {
     match rec.chain_kind {
+        // BTC keeps its single combined keys (used since the first release).
         ChainKind::Btc => btc_network_from_key(&rec.network)
             .map(|n| {
                 if n.is_testnet() {
@@ -25,28 +38,10 @@ fn record_network_label(rec: &SendRecord) -> String {
             })
             .unwrap_or_else(|| rec.network.clone()),
         ChainKind::Evm => evm_chain_from_key(&rec.network)
-            .map(|c| {
-                tf(
-                    if c.is_testnet() {
-                        "{} · 测试网"
-                    } else {
-                        "{} · 主网"
-                    },
-                    &[t(c.short_label())],
-                )
-            })
+            .map(|c| composed_label(t(c.short_label()), c.is_testnet()))
             .unwrap_or_else(|| rec.network.clone()),
         ChainKind::Solana => sol_network_from_key(&rec.network)
-            .map(|n| {
-                tf(
-                    if n.is_testnet() {
-                        "{} · 测试网"
-                    } else {
-                        "{} · 主网"
-                    },
-                    &[t(n.short_label())],
-                )
-            })
+            .map(|n| composed_label(t(n.short_label()), n.is_testnet()))
             .unwrap_or_else(|| rec.network.clone()),
     }
 }
@@ -179,7 +174,9 @@ impl WalletApp {
             root = root.child(
                 card()
                     .child(card_title(t("暂无发送记录")))
-                    .child(muted(t("完成第一笔 BTC、EVM 或 Solana 转账后，交易会显示在这里。")))
+                    .child(muted(t(
+                        "完成第一笔 BTC、EVM 或 Solana 转账后，交易会显示在这里。",
+                    )))
                     .child(
                         div()
                             .flex()
@@ -199,11 +196,10 @@ impl WalletApp {
                                 ),
                             )
                             .child(
-                                small_button("hist-empty-sol", t("前往 Solana 面板"), true).on_click(
-                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                small_button("hist-empty-sol", t("前往 Solana 面板"), true)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.select_tab(Tab::Solana, cx)
-                                    }),
-                                ),
+                                    })),
                             ),
                     ),
             );
@@ -251,21 +247,20 @@ impl WalletApp {
                 let to = rec.to.clone();
                 let error = rec.error.clone();
                 let created = format_time(rec.created_at);
-                let net_badge: AnyElement = if is_testnet {
-                    badge(net_label, theme::GREEN_SOFT, theme::GREEN_TEXT).into_any_element()
-                } else {
-                    match rec.chain_kind {
-                        ChainKind::Btc => {
-                            badge(net_label, theme::BTC_SOFT, theme::BTC).into_any_element()
+                let net_badge: AnyElement =
+                    if is_testnet {
+                        badge(net_label, theme::GREEN_SOFT, theme::GREEN_TEXT).into_any_element()
+                    } else {
+                        match rec.chain_kind {
+                            ChainKind::Btc => {
+                                badge(net_label, theme::BTC_SOFT, theme::BTC).into_any_element()
+                            }
+                            ChainKind::Evm => badge(net_label, theme::EVM_SOFT, theme::EVM_TEXT)
+                                .into_any_element(),
+                            ChainKind::Solana => badge(net_label, theme::SOL_SOFT, theme::SOL_TEXT)
+                                .into_any_element(),
                         }
-                        ChainKind::Evm => {
-                            badge(net_label, theme::EVM_SOFT, theme::EVM_TEXT).into_any_element()
-                        }
-                        ChainKind::Solana => {
-                            badge(net_label, theme::SOL_SOFT, theme::SOL_TEXT).into_any_element()
-                        }
-                    }
-                };
+                    };
 
                 let mut card_div = surface_box()
                     .child(
