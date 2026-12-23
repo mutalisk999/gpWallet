@@ -5,6 +5,7 @@
 pub mod btc;
 pub mod evm;
 pub mod history;
+pub mod solana;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use crate::history::History;
 use crate::i18n::{self, t, tf, Lang};
 use crate::keystore;
 use crate::mnemonic;
+use crate::solana::{SolNetwork, SolTokenInfo};
 
 /// Receiver for a result computed on the core runtime.
 pub type Task<T> = oneshot::Receiver<Result<T>>;
@@ -31,6 +33,8 @@ pub(crate) struct UnlockedWallet {
     pub(crate) seed: Zeroizing<[u8; 64]>,
     pub(crate) evm_secret: Zeroizing<[u8; 32]>,
     pub(crate) evm_address: String,
+    pub(crate) sol_secret: Zeroizing<[u8; 32]>,
+    pub(crate) sol_address: String,
 }
 
 /// Wrapper around the tokio runtime that always shuts down in the background
@@ -72,6 +76,7 @@ pub(crate) struct Inner {
     /// Serializes history writes so an older snapshot can never overwrite a newer one.
     pub(crate) history_persist_lock: SyncMutex<()>,
     pub(crate) evm_send_lock: AsyncMutex<()>,
+    pub(crate) sol_send_lock: AsyncMutex<()>,
     /// Test-only override for the mempool.space API base URL.
     pub(crate) mempool_base_override: SyncMutex<Option<String>>,
 }
@@ -87,6 +92,7 @@ pub struct WalletPreview {
     pub evm_address: String,
     pub btc_p2wpkh_mainnet: String,
     pub btc_p2tr_mainnet: String,
+    pub sol_address: String,
 }
 
 impl WalletService {
@@ -137,6 +143,7 @@ impl WalletService {
                 settings_persist_lock: SyncMutex::new(()),
                 history_persist_lock: SyncMutex::new(()),
                 evm_send_lock: AsyncMutex::new(()),
+                sol_send_lock: AsyncMutex::new(()),
                 mempool_base_override: SyncMutex::new(None),
             }),
         })
@@ -249,6 +256,12 @@ impl WalletService {
         Ok((w.evm_secret.clone(), w.evm_address.clone()))
     }
 
+    pub(crate) fn sol_secret_snapshot(&self) -> Result<(Zeroizing<[u8; 32]>, String)> {
+        let guard = self.inner.wallet.lock();
+        let w = guard.as_ref().ok_or(WalletError::Locked)?;
+        Ok((w.sol_secret.clone(), w.sol_address.clone()))
+    }
+
     /// Public EVM address of the unlocked wallet (sync, non-secret).
     pub fn current_evm_address(&self) -> Option<String> {
         self.inner
@@ -256,6 +269,15 @@ impl WalletService {
             .lock()
             .as_ref()
             .map(|w| w.evm_address.clone())
+    }
+
+    /// Public Solana address of the unlocked wallet (sync, non-secret).
+    pub fn current_sol_address(&self) -> Option<String> {
+        self.inner
+            .wallet
+            .lock()
+            .as_ref()
+            .map(|w| w.sol_address.clone())
     }
 
     // -----------------------------------------------------------------
@@ -290,10 +312,12 @@ impl WalletService {
         let p2tr =
             hd::derive_btc_address(&seed, Network::Bitcoin, hd::BtcAddressType::P2tr, false, 0)?;
         let evm_address = hd::derive_evm_address(&seed)?;
+        let sol_address = crate::solana::keys::derive_sol_address(&seed)?;
         Ok(WalletPreview {
             evm_address,
             btc_p2wpkh_mainnet: p2wpkh.address,
             btc_p2tr_mainnet: p2tr.address,
+            sol_address,
         })
     }
 
@@ -323,10 +347,14 @@ impl WalletService {
                 keystore::create_keystore(&path, &normalized, &passphrase, &password)?;
                 let evm_secret = hd::derive_evm_secret(&seed)?;
                 let evm_address = hd::evm_address_from_secret(&evm_secret)?;
+                let sol_secret = crate::solana::keys::derive_sol_secret(&seed)?;
+                let sol_address = crate::solana::keys::address_from_secret(&sol_secret);
                 Ok(UnlockedWallet {
                     seed,
                     evm_secret,
                     evm_address,
+                    sol_secret,
+                    sol_address,
                 })
             })
             .await
@@ -348,10 +376,14 @@ impl WalletService {
                 let seed = mnemonic::seed(&parsed, &decrypted.passphrase);
                 let evm_secret = hd::derive_evm_secret(&seed)?;
                 let evm_address = hd::evm_address_from_secret(&evm_secret)?;
+                let sol_secret = crate::solana::keys::derive_sol_secret(&seed)?;
+                let sol_address = crate::solana::keys::address_from_secret(&sol_secret);
                 Ok(UnlockedWallet {
                     seed,
                     evm_secret,
                     evm_address,
+                    sol_secret,
+                    sol_address,
                 })
             })
             .await
@@ -430,6 +462,33 @@ impl WalletService {
             .custom_tokens
             .iter()
             .filter(|t| t.chain == chain)
+            .cloned()
+            .collect()
+    }
+
+    pub fn selected_sol_network(&self) -> SolNetwork {
+        self.inner
+            .settings
+            .lock()
+            .selected_sol_network
+            .unwrap_or(SolNetwork::Mainnet)
+    }
+
+    pub fn set_selected_sol_network(&self, network: SolNetwork) {
+        {
+            let mut s = self.inner.settings.lock();
+            s.selected_sol_network = Some(network);
+        }
+        self.schedule_persist_settings();
+    }
+
+    pub fn custom_sol_tokens(&self, network: SolNetwork) -> Vec<SolTokenInfo> {
+        self.inner
+            .settings
+            .lock()
+            .custom_sol_tokens
+            .iter()
+            .filter(|t| t.network == network)
             .cloned()
             .collect()
     }

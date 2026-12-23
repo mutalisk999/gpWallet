@@ -5,3 +5,4 @@ pub mod onboarding;
 pub mod send;
 pub mod settings;
 pub mod shell;
+pub mod solana;

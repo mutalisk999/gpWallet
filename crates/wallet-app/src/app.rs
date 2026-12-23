@@ -18,7 +18,11 @@ use wallet_core::service::btc::{
 use wallet_core::service::evm::{
     AssetKind, EvmAssetsDto, EvmDraft, EvmFeesDto, EvmPrepared, RpcInfoDto,
 };
+use wallet_core::service::solana::{
+    SolAssetKind, SolAssetsDto, SolDraft, SolFeesDto, SolPrepared, SolRpcInfoDto,
+};
 use wallet_core::service::{WalletPreview, WalletService};
+use wallet_core::solana::SolNetwork;
 use wallet_core::WalletError;
 use zeroize::Zeroizing;
 
@@ -56,6 +60,7 @@ pub(crate) struct CreateFlow {
 pub(crate) enum Tab {
     Btc,
     Evm,
+    Solana,
     History,
     Settings,
 }
@@ -80,6 +85,11 @@ pub(crate) enum SendMode {
         asset: AssetKind,
         symbol: String,
     },
+    Sol {
+        network: SolNetwork,
+        asset: SolAssetKind,
+        symbol: String,
+    },
 }
 
 pub(crate) struct SendOutcome {
@@ -98,9 +108,11 @@ pub(crate) struct SendState {
     pub error: Option<String>,
     pub btc_draft: Option<BtcDraft>,
     pub evm_draft: Option<EvmDraft>,
+    pub sol_draft: Option<SolDraft>,
     /// Signed transaction retained between retries so a retry resends the same bytes.
     pub btc_prepared: Option<BtcPrepared>,
     pub evm_prepared: Option<EvmPrepared>,
+    pub sol_prepared: Option<SolPrepared>,
     pub outcome: Option<SendOutcome>,
     pub busy_label: String,
 }
@@ -123,7 +135,10 @@ pub struct WalletApp {
     pub(crate) send_fee_input: Entity<InputState>,
     pub(crate) token_address_input: Entity<InputState>,
     pub(crate) token_symbol_input: Entity<InputState>,
+    pub(crate) sol_token_mint_input: Entity<InputState>,
+    pub(crate) sol_token_symbol_input: Entity<InputState>,
     pub(crate) custom_rpc_input: Entity<InputState>,
+    pub(crate) sol_rpc_input: Entity<InputState>,
 
     // Auth state
     pub(crate) auth_screen: AuthScreen,
@@ -164,6 +179,28 @@ pub struct WalletApp {
     pub(crate) evm_address: Option<String>,
     pub(crate) add_token: Option<AddTokenState>,
     pub(crate) add_token_seq: u64,
+
+    // Solana panel
+    pub(crate) sol_network: SolNetwork,
+    pub(crate) sol_assets: Option<SolAssetsDto>,
+    pub(crate) sol_err: Option<String>,
+    pub(crate) sol_loading: bool,
+    pub(crate) sol_seq: u64,
+    pub(crate) sol_fees: Option<SolFeesDto>,
+    pub(crate) sol_fees_err: Option<String>,
+    pub(crate) sol_fee_choice: usize,
+    pub(crate) sol_fees_seq: u64,
+    /// Cached public Solana address of the unlocked wallet (set on unlock).
+    pub(crate) sol_address: Option<String>,
+    pub(crate) add_sol_token: Option<AddTokenState>,
+    pub(crate) add_sol_token_seq: u64,
+
+    // Solana settings
+    pub(crate) sol_rpc_info: Option<SolRpcInfoDto>,
+    pub(crate) sol_probes: Option<Vec<ProbedRpc>>,
+    pub(crate) sol_rpc_busy: bool,
+    pub(crate) sol_rpc_err: Option<String>,
+    pub(crate) sol_rpc_seq: u64,
 
     // History
     pub(crate) history: Vec<SendRecord>,
@@ -260,7 +297,14 @@ impl WalletApp {
             false,
             cx,
         );
+        let sol_token_mint_input = make_input(t("SPL 代币铸造地址（base58）"), false, cx);
+        let sol_token_symbol_input = make_input(
+            t("可选：代币符号（铸造账户无元数据时手动填写）"),
+            false,
+            cx,
+        );
         let custom_rpc_input = make_input(t("自定义 RPC 地址（https://...）"), false, cx);
+        let sol_rpc_input = make_input(t("Solana 自定义 RPC 地址（https://...）"), false, cx);
 
         // Enter submits the active form, matching the unlock screen's behaviour.
         let mut subscriptions = Vec::new();
@@ -310,6 +354,24 @@ impl WalletApp {
             },
         ));
         subscriptions.push(cx.subscribe_in(
+            &sol_token_mint_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_add_sol_token(window, cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &sol_token_symbol_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_add_sol_token(window, cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
             &custom_rpc_input,
             window,
             |this, _, event: &InputEvent, _, cx| {
@@ -318,10 +380,20 @@ impl WalletApp {
                 }
             },
         ));
+        subscriptions.push(cx.subscribe_in(
+            &sol_rpc_input,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.sol_settings_set_custom_rpc(cx);
+                }
+            },
+        ));
 
         let has_wallet = service.has_wallet();
         let btc_network = service.selected_btc_network();
         let evm_chain = service.selected_evm_chain();
+        let sol_network = service.selected_sol_network();
         let mut app = Self {
             service,
             passphrase_input,
@@ -338,7 +410,10 @@ impl WalletApp {
             send_fee_input,
             token_address_input,
             token_symbol_input,
+            sol_token_mint_input,
+            sol_token_symbol_input,
             custom_rpc_input,
+            sol_rpc_input,
             auth_screen: if has_wallet {
                 AuthScreen::Unlock
             } else {
@@ -374,6 +449,23 @@ impl WalletApp {
             evm_address: None,
             add_token: None,
             add_token_seq: 0,
+            sol_network,
+            sol_assets: None,
+            sol_err: None,
+            sol_loading: false,
+            sol_seq: 0,
+            sol_fees: None,
+            sol_fees_err: None,
+            sol_fee_choice: 1,
+            sol_fees_seq: 0,
+            sol_address: None,
+            add_sol_token: None,
+            add_sol_token_seq: 0,
+            sol_rpc_info: None,
+            sol_probes: None,
+            sol_rpc_busy: false,
+            sol_rpc_err: None,
+            sol_rpc_seq: 0,
             history: Vec::new(),
             history_loading: false,
             history_filter: None,
@@ -470,7 +562,10 @@ impl WalletApp {
         self.btc_fees_err = None;
         self.evm_err = None;
         self.evm_fees_err = None;
+        self.sol_err = None;
+        self.sol_fees_err = None;
         self.rpc_err = None;
+        self.sol_rpc_err = None;
         if let Some(send) = &mut self.send {
             send.error = None;
             // An in-flight operation gets the generic busy label in the new language.
@@ -479,7 +574,15 @@ impl WalletApp {
         if let Some(add) = &mut self.add_token {
             add.error = None;
         }
+        if let Some(add) = &mut self.add_sol_token {
+            add.error = None;
+        }
         if let Some(dto) = &mut self.evm_assets {
+            for asset in &mut dto.assets {
+                asset.error = None;
+            }
+        }
+        if let Some(dto) = &mut self.sol_assets {
             for asset in &mut dto.assets {
                 asset.error = None;
             }
@@ -520,7 +623,16 @@ impl WalletApp {
                 &self.token_symbol_input,
                 t("可选：代币符号（合约 symbol() 不可用时手动填写）"),
             ),
+            (&self.sol_token_mint_input, t("SPL 代币铸造地址（base58）")),
+            (
+                &self.sol_token_symbol_input,
+                t("可选：代币符号（铸造账户无元数据时手动填写）"),
+            ),
             (&self.custom_rpc_input, t("自定义 RPC 地址（https://...）")),
+            (
+                &self.sol_rpc_input,
+                t("Solana 自定义 RPC 地址（https://...）"),
+            ),
         ];
         for (input, text) in placeholders {
             input.update(cx, |state, cx| state.set_placeholder(text, window, cx));
@@ -600,15 +712,22 @@ impl WalletApp {
         self.reset_confirm = false;
         self.tab = Tab::Btc;
         self.evm_address = self.service.current_evm_address();
+        self.sol_address = self.service.current_sol_address();
         self.load_btc_accounts(cx);
         self.btc_balances = None;
         self.btc_balances_err = None;
         self.evm_assets = None;
         self.evm_err = None;
+        self.sol_assets = None;
+        self.sol_err = None;
+        self.sol_fees = None;
+        self.sol_fees_err = None;
+        self.add_sol_token = None;
         self.history = self.service.history();
         self.history_filter = None;
         self.settings_chain = self.evm_chain;
         self.rpc_info = Some(self.service.evm_rpc_info(self.settings_chain));
+        self.sol_rpc_info = Some(self.service.sol_rpc_info(self.sol_network));
         self.refresh_btc(cx);
         if self.history.iter().any(|r| r.needs_refresh()) {
             self.refresh_history(cx);
@@ -642,6 +761,11 @@ impl WalletApp {
         self.send_seq += 1;
         self.history_seq += 1;
         self.add_token_seq += 1;
+        self.sol_seq += 1;
+        self.sol_fees_seq += 1;
+        self.sol_rpc_seq += 1;
+        self.add_sol_token_seq += 1;
+        self.sol_address = None;
         self.evm_address = None;
         self.create_flow = None;
         self.import_preview = None;
@@ -650,6 +774,13 @@ impl WalletApp {
         self.evm_assets = None;
         self.evm_fees = None;
         self.evm_fees_err = None;
+        self.sol_assets = None;
+        self.sol_fees = None;
+        self.sol_fees_err = None;
+        self.sol_err = None;
+        self.add_sol_token = None;
+        self.sol_rpc_info = None;
+        self.sol_probes = None;
         self.add_token = None;
         self.send = None;
         self.rpc_info = None;
@@ -806,6 +937,89 @@ impl WalletApp {
         .detach();
     }
 
+    pub(crate) fn refresh_sol_fees(&mut self, cx: &mut Context<Self>) {
+        if !self.service.is_unlocked() {
+            return;
+        }
+        let network = self.sol_network;
+        self.sol_fees_seq += 1;
+        let seq = self.sol_fees_seq;
+        let task = self.service.sol_fees(network);
+        cx.spawn(async move |this, cx| {
+            let result = task
+                .await
+                .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
+            let _ = this.update(cx, |this, cx| {
+                if this.sol_fees_seq != seq || this.sol_network != network {
+                    return;
+                }
+                match result {
+                    Ok(fees) => {
+                        this.sol_fees = Some(fees);
+                        this.sol_fees_err = None;
+                    }
+                    Err(e) => {
+                        this.sol_fees_err = Some(e.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn refresh_sol(&mut self, cx: &mut Context<Self>) {
+        if !self.service.is_unlocked() {
+            return;
+        }
+        let network = self.sol_network;
+        self.sol_seq += 1;
+        let seq = self.sol_seq;
+        self.sol_loading = true;
+        self.sol_err = None;
+        let task = self.service.sol_refresh_assets(network);
+        cx.spawn(async move |this, cx| {
+            let result = task
+                .await
+                .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
+            let _ = this.update(cx, |this, cx| {
+                if this.sol_seq != seq || this.sol_network != network {
+                    return;
+                }
+                this.sol_loading = false;
+                match result {
+                    Ok(dto) => {
+                        this.sol_assets = Some(dto);
+                        this.sol_err = None;
+                    }
+                    Err(e) => {
+                        this.sol_err = Some(e.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Switch the Solana cluster, resetting cached balances/fees and loading the
+    /// new network's assets.
+    pub(crate) fn set_sol_network(&mut self, network: SolNetwork, cx: &mut Context<Self>) {
+        if self.sol_network == network {
+            return;
+        }
+        self.service.set_selected_sol_network(network);
+        self.sol_network = network;
+        self.sol_assets = None;
+        self.sol_err = None;
+        self.sol_fees = None;
+        self.sol_fees_err = None;
+        self.sol_fees_seq += 1;
+        self.sol_seq += 1;
+        self.refresh_sol(cx);
+        cx.notify();
+    }
+
     pub(crate) fn refresh_history(&mut self, cx: &mut Context<Self>) {
         if !self.service.is_unlocked() {
             return;
@@ -843,12 +1057,16 @@ impl WalletApp {
                     if !this.service.is_unlocked() || this.auth_busy {
                         return;
                     }
-                    if this.send.is_some() || this.add_token.is_some() {
+                    if this.send.is_some()
+                        || this.add_token.is_some()
+                        || this.add_sol_token.is_some()
+                    {
                         return;
                     }
                     match this.tab {
                         Tab::Btc => this.refresh_btc(cx),
                         Tab::Evm => this.refresh_evm(cx),
+                        Tab::Solana => this.refresh_sol(cx),
                         Tab::History => {
                             if this.history.iter().any(|r| r.needs_refresh()) {
                                 this.refresh_history(cx);
@@ -905,6 +1123,7 @@ impl WalletApp {
                         && s.outcome.is_none()
                         && s.btc_draft.is_none()
                         && s.evm_draft.is_none()
+                        && s.sol_draft.is_none()
                     {
                         self.send_preview_click(cx);
                         cx.stop_propagation();
@@ -916,7 +1135,13 @@ impl WalletApp {
         if key != "escape" {
             return;
         }
-        if let Some(add) = &self.add_token {
+        if let Some(add) = &self.add_sol_token {
+            if add.busy {
+                return;
+            }
+            self.close_add_sol_token(cx);
+            cx.stop_propagation();
+        } else if let Some(add) = &self.add_token {
             if add.busy {
                 return;
             }

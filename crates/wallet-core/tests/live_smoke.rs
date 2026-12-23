@@ -3,7 +3,9 @@
 
 use wallet_core::btc::BtcNetwork;
 use wallet_core::evm::EvmChain;
+use wallet_core::service::solana::SolAssetKind;
 use wallet_core::service::WalletService;
+use wallet_core::solana::SolNetwork;
 
 const PHRASE: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -52,5 +54,28 @@ fn live_readonly_smoke() {
         );
         let info = svc.evm_rpc_info(chain);
         assert_eq!(info.current_url.as_deref(), Some(assets.rpc_url.as_str()));
+    }
+
+    // --- Solana: genesis-verified RPC, native + SPL balances, fee tiers ---
+    for network in SolNetwork::ALL {
+        let assets = futures::executor::block_on(svc.sol_refresh_assets(network))
+            .unwrap()
+            .unwrap();
+        assert_eq!(assets.network, network);
+        assert!(matches!(assets.assets[0].asset, SolAssetKind::Native));
+        println!(
+            "Solana {} rpc={} assets={:?}",
+            network.short_label(),
+            assets.rpc_url,
+            assets
+                .assets
+                .iter()
+                .map(|a| format!("{}={}", a.symbol, a.balance))
+                .collect::<Vec<_>>()
+        );
+        let fees = futures::executor::block_on(svc.sol_fees(network))
+            .unwrap()
+            .unwrap();
+        assert_eq!(fees.tiers.len(), 3);
     }
 }

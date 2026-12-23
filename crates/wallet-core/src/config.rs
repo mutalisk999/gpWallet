@@ -7,11 +7,12 @@ use crate::btc::BtcNetwork;
 use crate::error::Result;
 use crate::evm::chainlist::ChainlistData;
 use crate::evm::{EvmChain, TokenInfo};
+use crate::solana::{SolNetwork, SolTokenInfo};
 use crate::storage;
 
 const SETTINGS_VERSION: u32 = 1;
-/// Maximum number of user-imported ERC-20 tokens per chain. Bounds the number
-/// of concurrent `balanceOf` calls each asset refresh fans out to the RPC.
+/// Maximum number of user-imported tokens per chain/network. Bounds the number
+/// of concurrent balance calls each asset refresh fans out to the RPC.
 pub const MAX_CUSTOM_TOKENS_PER_CHAIN: usize = 50;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -41,6 +42,16 @@ pub struct Settings {
     pub custom_tokens: Vec<TokenInfo>,
     #[serde(default)]
     pub chainlist_cache: Option<ChainlistCache>,
+    #[serde(default)]
+    pub selected_sol_network: Option<SolNetwork>,
+    /// Solana RPC chosen per network (auto-selected fastest or user override).
+    #[serde(default)]
+    pub selected_sol_rpc: HashMap<SolNetwork, String>,
+    /// User-specified Solana RPC overrides (take precedence over automatic selection).
+    #[serde(default)]
+    pub custom_sol_rpc: HashMap<SolNetwork, String>,
+    #[serde(default)]
+    pub custom_sol_tokens: Vec<SolTokenInfo>,
 }
 
 impl Default for Settings {
@@ -54,6 +65,10 @@ impl Default for Settings {
             custom_rpc: HashMap::new(),
             custom_tokens: Vec::new(),
             chainlist_cache: None,
+            selected_sol_network: Some(SolNetwork::Mainnet),
+            selected_sol_rpc: HashMap::new(),
+            custom_sol_rpc: HashMap::new(),
+            custom_sol_tokens: Vec::new(),
         }
     }
 }
@@ -113,6 +128,66 @@ impl Settings {
             out.extend(chain.faucet_urls().iter().map(|s| s.to_string()));
         }
         out
+    }
+
+    /// The Solana RPC URL to use for a network, if one has been chosen.
+    pub fn sol_rpc_for(&self, network: SolNetwork) -> Option<String> {
+        self.custom_sol_rpc
+            .get(&network)
+            .or_else(|| self.selected_sol_rpc.get(&network))
+            .cloned()
+    }
+
+    /// Solana RPC candidates: custom override, selected endpoint, then built-ins.
+    pub fn sol_rpc_candidates(&self, network: SolNetwork) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if let Some(url) = self.custom_sol_rpc.get(&network) {
+            out.push(url.clone());
+        }
+        if let Some(url) = self.selected_sol_rpc.get(&network) {
+            if !out.iter().any(|u| u == url) {
+                out.push(url.clone());
+            }
+        }
+        for url in network.rpc_candidates() {
+            if !out.iter().any(|u| u == url) {
+                out.push(url.to_string());
+            }
+        }
+        out
+    }
+
+    pub fn sol_faucets_for(&self, network: SolNetwork) -> Vec<String> {
+        network
+            .faucet_urls()
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    }
+
+    pub fn add_custom_sol_token(&mut self, token: SolTokenInfo) -> bool {
+        if self.custom_sol_tokens.iter().any(|t| t.key() == token.key()) {
+            return false;
+        }
+        if self.custom_sol_token_count(token.network) >= MAX_CUSTOM_TOKENS_PER_CHAIN {
+            return false;
+        }
+        self.custom_sol_tokens.push(token);
+        true
+    }
+
+    pub fn custom_sol_token_count(&self, network: SolNetwork) -> usize {
+        self.custom_sol_tokens
+            .iter()
+            .filter(|t| t.network == network)
+            .count()
+    }
+
+    pub fn remove_custom_sol_token(&mut self, network: SolNetwork, mint: &str) -> bool {
+        let before = self.custom_sol_tokens.len();
+        self.custom_sol_tokens
+            .retain(|t| !(t.network == network && t.mint == mint));
+        self.custom_sol_tokens.len() != before
     }
 
     pub fn add_custom_token(&mut self, token: TokenInfo) -> bool {

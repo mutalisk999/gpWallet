@@ -6,6 +6,7 @@ use gpui_kit::*;
 use wallet_core::evm::chainlist::ProbedRpc;
 use wallet_core::evm::EvmChain;
 use wallet_core::i18n::{self, t, tf, Lang};
+use wallet_core::solana::SolNetwork;
 use wallet_core::WalletError;
 
 use crate::app::WalletApp;
@@ -29,6 +30,21 @@ impl WalletApp {
         self.rpc_seq += 1;
         self.clear_input(&self.custom_rpc_input, window, cx);
         cx.notify();
+    }
+
+    pub(crate) fn set_settings_sol_network(
+        &mut self,
+        network: SolNetwork,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sol_rpc_busy || self.sol_network == network {
+            return;
+        }
+        self.sol_rpc_info = Some(self.service.sol_rpc_info(network));
+        self.sol_probes = None;
+        self.sol_rpc_err = None;
+        self.sol_rpc_seq += 1;
+        self.set_sol_network(network, cx);
     }
 
     pub(crate) fn reload_rpc_info(&mut self, cx: &mut Context<Self>) {
@@ -419,6 +435,281 @@ impl WalletApp {
             token_card = token_card.child(div().flex().flex_col().gap_2().children(rows));
         }
 
+        // ---- Solana RPC card ----
+        let sol_net = self.sol_network;
+        let sol_fallback;
+        let sol_info = match self.sol_rpc_info.as_ref().filter(|i| i.network == sol_net) {
+            Some(info) => info,
+            None => {
+                sol_fallback = self.service.sol_rpc_info(sol_net);
+                &sol_fallback
+            }
+        };
+        let sol_busy = self.sol_rpc_busy;
+        let sol_custom_active = sol_info.custom_override.is_some();
+        let sol_net_row = div().flex().flex_row().flex_wrap().gap_2().children(
+            SolNetwork::ALL.into_iter().enumerate().map(|(i, n)| {
+                chip(
+                    SharedString::from(format!("settings-sol-net-{i}")),
+                    t(n.label()),
+                    sol_net == n,
+                    if n.is_testnet() {
+                        theme::GREEN
+                    } else {
+                        theme::SOL
+                    },
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_settings_sol_network(n, cx)
+                }))
+            }),
+        );
+
+        let mut sol_rpc_card = card()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(card_title(t("Solana RPC 节点")))
+                    .child(if sol_custom_active {
+                        badge(t("自定义覆盖"), theme::WARN_SOFT, theme::WARN_TEXT)
+                    } else {
+                        badge(t("自动选择"), theme::ACCENT_SOFT, theme::ACCENT_TEXT)
+                    }),
+            )
+            .child(sol_net_row)
+            .child(muted(tf(
+                "节点候选为 Solana 公共 RPC，已通过 genesis hash 校验，并按延迟排序。当前网络：{}。",
+                &[t(sol_net.label())],
+            )))
+            .child(
+                surface_box()
+                    .child(faint(t("当前使用的 RPC")))
+                    .child(mono(
+                        sol_info.current_url.as_deref().unwrap_or(t("尚未选择")),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .child(
+                                small_button(
+                                    "sol-rpc-reprobe",
+                                    if sol_busy {
+                                        t("测速中…")
+                                    } else {
+                                        t("重新测速")
+                                    },
+                                    !sol_busy,
+                                )
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.sol_settings_reprobe(cx)
+                                })),
+                            )
+                            .when(sol_custom_active, |d| {
+                                d.child(
+                                    small_button(
+                                        "sol-rpc-clear-custom",
+                                        t("恢复自动选择"),
+                                        !sol_busy,
+                                    )
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.sol_settings_clear_custom(cx)
+                                    })),
+                                )
+                            }),
+                    ),
+            )
+            .child(section_title(t("自定义 RPC")))
+            .child(faint(t(
+                "必须是 https:// 地址（本地测试允许 http://localhost），且节点必须返回与所选网络一致的 genesis hash。",
+            )))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.sol_rpc_input).w_full()))
+                    .child(
+                        small_button(
+                            "sol-rpc-set-custom",
+                            if sol_busy {
+                                t("验证中…")
+                            } else {
+                                t("验证并使用")
+                            },
+                            !sol_busy,
+                        )
+                        .h(px(34.))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.sol_settings_set_custom_rpc(cx)
+                        })),
+                    ),
+            )
+            .when_some(self.sol_rpc_err.as_deref(), |d, e| d.child(error_box(e)));
+
+        sol_rpc_card = sol_rpc_card.child(section_title(t("候选节点与延迟")));
+        match self.sol_probes.as_deref() {
+            Some(list) => {
+                if list.is_empty() {
+                    sol_rpc_card =
+                        sol_rpc_card.child(faint(t("没有通过 genesis hash 校验的节点。")));
+                } else {
+                    let rows: Vec<AnyElement> = list
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| {
+                            let is_current = Some(&p.url) == sol_info.current_url.as_ref();
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .px(px(10.))
+                                .py(px(6.))
+                                .rounded(px(6.))
+                                .bg(rgb(if is_current {
+                                    theme::ACCENT_SOFT
+                                } else {
+                                    theme::INPUT_BG
+                                }))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .child(faint(format!("{:02}", i + 1)))
+                                        .child(mono_dim(p.url.clone()).min_w(px(0.))),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .when(is_current, |d| {
+                                            d.child(badge(t("当前"), theme::ACCENT, theme::WHITE))
+                                        })
+                                        .child(faint(format!("{} ms", p.latency_ms))),
+                                )
+                                .into_any_element()
+                        })
+                        .collect();
+                    sol_rpc_card =
+                        sol_rpc_card.child(div().flex().flex_col().gap_1().children(rows));
+                }
+            }
+            None => {
+                sol_rpc_card = sol_rpc_card.child(div().flex().flex_col().gap_1().children(
+                    sol_info.candidates.iter().take(12).enumerate().map(|(i, url)| {
+                        let is_current = sol_info.current_url.as_deref() == Some(url.as_str());
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .px(px(10.))
+                            .py(px(6.))
+                            .rounded(px(6.))
+                            .bg(rgb(if is_current {
+                                theme::ACCENT_SOFT
+                            } else {
+                                theme::INPUT_BG
+                            }))
+                            .child(faint(format!("{:02}", i + 1)))
+                            .child(mono_dim(url.clone()).min_w(px(0.)).flex_1())
+                            .when(is_current, |d| {
+                                d.child(badge(t("当前"), theme::ACCENT, theme::WHITE))
+                            })
+                            .into_any_element()
+                    }),
+                ));
+                if sol_info.candidates.is_empty() {
+                    sol_rpc_card = sol_rpc_card.child(faint(t("暂无候选节点，点击「重新测速」")));
+                }
+            }
+        }
+
+        // ---- Custom SPL tokens card ----
+        let sol_custom_tokens = self.service.custom_sol_tokens(sol_net);
+        let mut sol_token_card = card()
+            .child(card_title(t("自定义 SPL 代币")))
+            .child(muted(tf(
+                "管理 {} 中手动导入的 SPL 代币（按铸造地址）。USDT/USDC 等内置代币无需添加，可在 Solana 面板的「添加代币」中导入新的铸造地址。",
+                &[t(sol_net.label())],
+            )));
+        if sol_custom_tokens.is_empty() {
+            sol_token_card = sol_token_card.child(faint(t("当前网络暂无自定义 SPL 代币。")));
+        } else {
+            let rows: Vec<AnyElement> = sol_custom_tokens
+                .into_iter()
+                .enumerate()
+                .map(|(i, tok)| {
+                    let mint = tok.mint.clone();
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(px(8.))
+                        .bg(rgb(theme::SURFACE))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .min_w(px(0.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(tok.symbol.clone()),
+                                        )
+                                        .child(badge(
+                                            format!("decimals {}", tok.decimals),
+                                            theme::CARD_HOVER,
+                                            theme::TEXT_DIM,
+                                        )),
+                                )
+                                .child(mono_dim(tok.mint.clone())),
+                        )
+                        .child(
+                            small_button(
+                                SharedString::from(format!("sol-token-remove-{i}")),
+                                t("移除"),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
+                                    this.remove_custom_sol_token(mint.clone(), cx);
+                                },
+                            )),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+            sol_token_card =
+                sol_token_card.child(div().flex().flex_col().gap_2().children(rows));
+        }
+
         // ---- About / data card ----
         let data_dir = self.service.data_dir().display().to_string();
         let about_card = card()
@@ -436,6 +727,7 @@ impl WalletApp {
                     ))
                     .child(kv(t("BTC 数据来源"), t("UTXO、推荐费率与广播均通过 mempool.space（主网 / Testnet4）。").to_string()))
                     .child(kv(t("EVM 节点来源"), t("chainlist.org 的 rpcs.json，每 24 小时自动更新一次。").to_string()))
+                    .child(kv(t("Solana 节点来源"), t("Solana 公共 RPC（主网 / Devnet），通过 getGenesisHash 校验网络与延迟。").to_string()))
                     .child(kv(t("版本"), "GPWallet 0.1.0".into())),
             );
 
@@ -484,6 +776,8 @@ impl WalletApp {
             .child(lang_card)
             .child(rpc_card)
             .child(token_card)
+            .child(sol_rpc_card)
+            .child(sol_token_card)
             .child(about_card)
             .into_any_element()
     }

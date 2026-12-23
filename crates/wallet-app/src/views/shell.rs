@@ -31,6 +31,11 @@ impl WalletApp {
                     self.refresh_evm(cx);
                 }
             }
+            Tab::Solana => {
+                if self.sol_assets.is_none() && !self.sol_loading {
+                    self.refresh_sol(cx);
+                }
+            }
             Tab::History => {
                 self.history = self.service.history();
                 // Only hit the network when there is something left to track.
@@ -88,6 +93,7 @@ impl WalletApp {
         match self.tab {
             Tab::Btc => self.refresh_btc(cx),
             Tab::Evm => self.refresh_evm(cx),
+            Tab::Solana => self.refresh_sol(cx),
             Tab::History => self.refresh_history(cx),
             Tab::Settings => {
                 self.reload_rpc_info(cx);
@@ -209,6 +215,13 @@ impl WalletApp {
                                 cx,
                             ))
                             .child(self.nav_item(
+                                "nav-sol",
+                                "Solana",
+                                theme::SOL,
+                                Tab::Solana,
+                                cx,
+                            ))
+                            .child(self.nav_item(
                                 "nav-history",
                                 t("发送记录"),
                                 theme::ACCENT,
@@ -268,6 +281,23 @@ impl WalletApp {
                     badge(label, theme::GREEN_SOFT, theme::GREEN_TEXT).into_any_element()
                 } else {
                     badge(label, theme::EVM_SOFT, theme::EVM_TEXT).into_any_element()
+                }
+            }
+            Tab::Solana => {
+                let net = self.sol_network;
+                let label = format!(
+                    "{} · {}",
+                    t(net.short_label()),
+                    t(if net.is_testnet() {
+                        "测试网"
+                    } else {
+                        "主网"
+                    })
+                );
+                if net.is_testnet() {
+                    badge(label, theme::GREEN_SOFT, theme::GREEN_TEXT).into_any_element()
+                } else {
+                    badge(label, theme::SOL_SOFT, theme::SOL_TEXT).into_any_element()
                 }
             }
             Tab::History => {
@@ -359,6 +389,7 @@ impl WalletApp {
         let content: AnyElement = match self.tab {
             Tab::Btc => self.render_btc(window, cx),
             Tab::Evm => self.render_evm(window, cx),
+            Tab::Solana => self.render_solana(window, cx),
             Tab::History => self.render_history(window, cx),
             Tab::Settings => self.render_settings(window, cx),
         };
@@ -395,6 +426,9 @@ impl WalletApp {
         }
         if self.add_token.is_some() {
             root = root.child(self.render_add_token_overlay(window, cx));
+        }
+        if self.add_sol_token.is_some() {
+            root = root.child(self.render_add_sol_token_overlay(window, cx));
         }
         root.into_any_element()
     }

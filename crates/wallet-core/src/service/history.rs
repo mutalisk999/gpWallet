@@ -5,10 +5,11 @@ use alloy::primitives::U256;
 use crate::btc::BtcNetwork;
 use crate::evm::{EvmChain, EvmRpc};
 use crate::history::{
-    btc_network_from_key, evm_chain_from_key, ChainKind, SendRecord, TxStatus,
-    BTC_NOT_FOUND_TIMEOUT_SECS, CONFIRMATION_TARGET,
+    btc_network_from_key, evm_chain_from_key, sol_network_from_key, ChainKind, SendRecord,
+    TxStatus, BTC_NOT_FOUND_TIMEOUT_SECS, CONFIRMATION_TARGET, SOL_NOT_FOUND_TIMEOUT_SECS,
 };
 use crate::service::{Task, WalletService};
+use crate::solana::{SolNetwork, SolRpc};
 
 /// `(txid, new status, confirmations, error, fee)` update produced by a refresh.
 type RecordUpdate = (String, TxStatus, u32, Option<String>, Option<String>);
@@ -32,6 +33,11 @@ enum Probe {
         block: u64,
         fee: Option<String>,
         success: bool,
+    },
+    SolStatus {
+        txid: String,
+        confirmations: u32,
+        fee: Option<String>,
     },
 }
 
@@ -79,13 +85,34 @@ impl WalletService {
                 .filter_map(|(chain, rpc)| rpc.map(|rpc| (chain, rpc)))
                 .collect();
 
+            // Resolve each distinct Solana network's RPC once, concurrently.
+            let mut unique_sol: Vec<SolNetwork> = Vec::new();
+            for rec in &tracked {
+                if rec.chain_kind == ChainKind::Solana {
+                    if let Some(net) = sol_network_from_key(&rec.network) {
+                        if !unique_sol.contains(&net) {
+                            unique_sol.push(net);
+                        }
+                    }
+                }
+            }
+            let sol_rpcs: HashMap<SolNetwork, SolRpc> =
+                futures::future::join_all(unique_sol.into_iter().map(|net| {
+                    let svc = svc.clone();
+                    async move { (net, svc.resolve_sol_rpc(net).await.ok()) }
+                }))
+                .await
+                .into_iter()
+                .filter_map(|(net, rpc)| rpc.map(|rpc| (net, rpc)))
+                .collect();
+
             // Phase 1: query every tracked record concurrently, in bounded chunks.
             let mut probes: Vec<Probe> = Vec::new();
             for chunk in tracked.chunks(MAX_REFRESH_CONCURRENCY) {
                 let results = futures::future::join_all(
                     chunk
                         .iter()
-                        .map(|rec| probe_record(rec, &evm_rpcs, now, &svc)),
+                        .map(|rec| probe_record(rec, &evm_rpcs, &sol_rpcs, now, &svc)),
                 )
                 .await;
                 probes.extend(results.into_iter().flatten());
@@ -157,6 +184,13 @@ impl WalletService {
                             continue;
                         };
                         updates.push((txid, TxStatus::Confirmed, confs, None, None));
+                    }
+                    Probe::SolStatus {
+                        txid,
+                        confirmations,
+                        fee,
+                    } => {
+                        updates.push((txid, TxStatus::Confirmed, confirmations, None, fee));
                     }
                     Probe::EvmReceipt {
                         txid,
@@ -231,6 +265,7 @@ fn evm_confirmations(tip: u64, block: u64) -> u32 {
 async fn probe_record(
     rec: &SendRecord,
     evm_rpcs: &HashMap<EvmChain, EvmRpc>,
+    sol_rpcs: &HashMap<SolNetwork, SolRpc>,
     now: u64,
     svc: &WalletService,
 ) -> Option<Probe> {
@@ -290,6 +325,62 @@ async fn probe_record(
                 fee,
                 success: receipt.success,
             })
+        }
+        ChainKind::Solana => {
+            let net = sol_network_from_key(&rec.network)?;
+            let rpc = sol_rpcs.get(&net)?.clone();
+            match rpc.signature_status(&rec.txid).await {
+                Ok(Some(status)) => {
+                    if status.error.is_some() {
+                        return Some(Probe::Update((
+                            rec.txid.clone(),
+                            TxStatus::Failed,
+                            0,
+                            Some("交易在链上执行失败（Solana 交易错误），手续费已消耗".into()),
+                            None,
+                        )));
+                    }
+                    // Solana has no confirmation count comparable to BTC/EVM:
+                    // a rooted transaction reports `confirmations: null`, while
+                    // a confirmed one reports the slots since landing.
+                    let confirmations = match status.confirmations {
+                        Some(c) => (c as u32).saturating_add(1).min(CONFIRMATION_TARGET),
+                        None => CONFIRMATION_TARGET,
+                    };
+                    let fee = rpc
+                        .transaction_fee(&rec.txid)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|f| f.to_string());
+                    Some(Probe::SolStatus {
+                        txid: rec.txid.clone(),
+                        confirmations,
+                        fee,
+                    })
+                }
+                Ok(None) => {
+                    // Unknown to the cluster: once its blockhash has certainly
+                    // expired, a pending send was never accepted.
+                    if rec.status == TxStatus::Pending
+                        && now.saturating_sub(rec.created_at) > SOL_NOT_FOUND_TIMEOUT_SECS
+                    {
+                        Some(Probe::Update((
+                            rec.txid.clone(),
+                            TxStatus::Failed,
+                            0,
+                            Some(
+                                "交易未在 Solana 网络中找到（区块哈希可能已过期，请重新发送）"
+                                    .into(),
+                            ),
+                            None,
+                        )))
+                    } else {
+                        None
+                    }
+                }
+                Err(_) => None,
+            }
         }
     }
 }

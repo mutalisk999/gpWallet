@@ -1,4 +1,4 @@
-//! Send overlay shared by BTC and EVM: form → confirmation → broadcast result.
+//! Send overlay shared by BTC, EVM and Solana: form → confirmation → broadcast result.
 
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -7,6 +7,8 @@ use wallet_core::btc::BtcNetwork;
 use wallet_core::evm::EvmChain;
 use wallet_core::i18n::{t, tf};
 use wallet_core::service::evm::{AssetKind, EvmFeeTier, EvmFeeTierDto};
+use wallet_core::service::solana::{SolAssetKind, SolFeeTier, SolFeeTierDto};
+use wallet_core::solana::SolNetwork;
 use wallet_core::WalletError;
 
 use crate::app::{SendMode, SendOutcome, SendState, WalletApp};
@@ -42,6 +44,22 @@ fn evm_badge(chain: EvmChain) -> Div {
     }
 }
 
+fn sol_badge(net: SolNetwork) -> Div {
+    if net.is_testnet() {
+        badge(
+            tf("{} · 测试网", &[t(net.short_label())]),
+            theme::GREEN_SOFT,
+            theme::GREEN_TEXT,
+        )
+    } else {
+        badge(
+            tf("{} · 主网", &[t(net.short_label())]),
+            theme::SOL_SOFT,
+            theme::SOL_TEXT,
+        )
+    }
+}
+
 impl WalletApp {
     pub(crate) fn open_btc_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let kind = self.btc_kind;
@@ -51,8 +69,10 @@ impl WalletApp {
             error: None,
             btc_draft: None,
             evm_draft: None,
+            sol_draft: None,
             btc_prepared: None,
             evm_prepared: None,
+            sol_prepared: None,
             outcome: None,
             busy_label: String::new(),
         });
@@ -85,8 +105,10 @@ impl WalletApp {
             error: None,
             btc_draft: None,
             evm_draft: None,
+            sol_draft: None,
             btc_prepared: None,
             evm_prepared: None,
+            sol_prepared: None,
             outcome: None,
             busy_label: String::new(),
         });
@@ -98,6 +120,42 @@ impl WalletApp {
         self.clear_input(&self.send_amount_input, window, cx);
         self.clear_input(&self.send_fee_input, window, cx);
         self.refresh_evm_fees(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn open_sol_send(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        asset: SolAssetKind,
+        symbol: String,
+    ) {
+        let network = self.sol_network;
+        self.send = Some(SendState {
+            mode: SendMode::Sol {
+                network,
+                asset,
+                symbol,
+            },
+            busy: false,
+            error: None,
+            btc_draft: None,
+            evm_draft: None,
+            sol_draft: None,
+            btc_prepared: None,
+            evm_prepared: None,
+            sol_prepared: None,
+            outcome: None,
+            busy_label: String::new(),
+        });
+        self.send_seq += 1;
+        self.sol_fee_choice = 1;
+        self.sol_fees = None;
+        self.sol_fees_err = None;
+        self.clear_input(&self.send_to_input, window, cx);
+        self.clear_input(&self.send_amount_input, window, cx);
+        self.clear_input(&self.send_fee_input, window, cx);
+        self.refresh_sol_fees(cx);
         cx.notify();
     }
 
@@ -122,8 +180,10 @@ impl WalletApp {
             }
             s.btc_draft = None;
             s.evm_draft = None;
+            s.sol_draft = None;
             s.btc_prepared = None;
             s.evm_prepared = None;
+            s.sol_prepared = None;
             s.error = None;
         }
         cx.notify();
@@ -158,6 +218,27 @@ impl WalletApp {
             0 => EvmFeeTier::Slow,
             1 => EvmFeeTier::Standard,
             _ => EvmFeeTier::Fast,
+        }
+    }
+
+    pub(crate) fn set_sol_fee_choice(&mut self, choice: usize, cx: &mut Context<Self>) {
+        if self.send.as_ref().is_some_and(|s| s.busy) {
+            return;
+        }
+        self.sol_fee_choice = choice;
+        if let Some(s) = self.send.as_mut() {
+            s.error = None;
+            s.sol_draft = None;
+            s.sol_prepared = None;
+        }
+        cx.notify();
+    }
+
+    fn sol_selected_tier(&self) -> SolFeeTier {
+        match self.sol_fee_choice {
+            0 => SolFeeTier::Slow,
+            1 => SolFeeTier::Standard,
+            _ => SolFeeTier::Fast,
         }
     }
 
@@ -269,6 +350,51 @@ impl WalletApp {
         let task = self
             .service
             .evm_max_amount(chain, asset, self.evm_selected_tier());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task
+                .await
+                .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.send_seq != seq {
+                    return;
+                }
+                let Some(s) = this.send.as_mut() else { return };
+                s.busy = false;
+                match result {
+                    Ok(amount) => {
+                        s.error = None;
+                        this.send_amount_input
+                            .update(cx, |state, cx| state.set_value(amount, window, cx));
+                    }
+                    Err(e) => s.error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn sol_max_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(send) = &self.send else { return };
+        if send.busy {
+            return;
+        }
+        let SendMode::Sol { network, asset, .. } = &send.mode else {
+            return;
+        };
+        let network = *network;
+        let asset = asset.clone();
+        self.send_seq += 1;
+        let seq = self.send_seq;
+        if let Some(s) = self.send.as_mut() {
+            s.busy = true;
+            s.busy_label = t("正在计算最大金额…").into();
+            s.error = None;
+        }
+        cx.notify();
+        let task = self
+            .service
+            .sol_max_amount(network, asset, self.sol_selected_tier());
         cx.spawn_in(window, async move |this, cx| {
             let result = task
                 .await
@@ -407,6 +533,52 @@ impl WalletApp {
                 })
                 .detach();
             }
+            SendMode::Sol {
+                network,
+                asset,
+                symbol,
+            } => {
+                let network = *network;
+                let asset = asset.clone();
+                let symbol = symbol.clone();
+                self.send_seq += 1;
+                let seq = self.send_seq;
+                if let Some(s) = self.send.as_mut() {
+                    s.busy = true;
+                    s.busy_label = tf("正在估算 {} 交易手续费…", &[symbol.as_str()]);
+                    s.error = None;
+                }
+                cx.notify();
+                let task = self.service.sol_preview_send(
+                    network,
+                    asset,
+                    to,
+                    amount,
+                    self.sol_selected_tier(),
+                );
+                cx.spawn(async move |this, cx| {
+                    let result = task
+                        .await
+                        .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
+                    let _ = this.update(cx, |this, cx| {
+                        if this.send_seq != seq {
+                            return;
+                        }
+                        let Some(s) = this.send.as_mut() else { return };
+                        s.busy = false;
+                        match result {
+                            Ok(draft) => {
+                                s.error = None;
+                                s.sol_draft = Some(draft);
+                                s.sol_prepared = None;
+                            }
+                            Err(e) => s.error = Some(e.to_string()),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
         }
     }
 
@@ -419,6 +591,8 @@ impl WalletApp {
         let evm_draft = send.evm_draft.clone();
         let btc_prepared = send.btc_prepared.clone();
         let evm_prepared = send.evm_prepared.clone();
+        let sol_draft = send.sol_draft.clone();
+        let sol_prepared = send.sol_prepared.clone();
 
         if btc_draft.is_some() || btc_prepared.is_some() {
             self.send_seq += 1;
@@ -623,6 +797,106 @@ impl WalletApp {
                 });
             })
             .detach();
+        } else if sol_draft.is_some() || sol_prepared.is_some() {
+            self.send_seq += 1;
+            let seq = self.send_seq;
+            if let Some(s) = self.send.as_mut() {
+                s.busy = true;
+                s.busy_label = if sol_prepared.is_some() {
+                    t("正在重新广播交易…").into()
+                } else {
+                    t("正在签名并广播交易…").into()
+                };
+                s.error = None;
+            }
+            cx.notify();
+            let service = self.service.clone();
+            cx.spawn(async move |this, cx| {
+                let prepared = match sol_prepared {
+                    Some(p) => p,
+                    None => {
+                        let Some(draft) = sol_draft else { return };
+                        let res = service
+                            .sol_prepare_send(draft)
+                            .await
+                            .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
+                        match res {
+                            Ok(p) => {
+                                let stored = p.clone();
+                                let ok = this
+                                    .update(cx, |this, cx| {
+                                        if this.send_seq != seq {
+                                            return false;
+                                        }
+                                        if let Some(s) = this.send.as_mut() {
+                                            s.sol_prepared = Some(stored);
+                                            s.busy_label = t("正在广播交易…").into();
+                                            cx.notify();
+                                        }
+                                        true
+                                    })
+                                    .unwrap_or(false);
+                                if !ok {
+                                    return;
+                                }
+                                p
+                            }
+                            Err(e) => {
+                                let _ = this.update(cx, |this, cx| {
+                                    if this.send_seq != seq {
+                                        return;
+                                    }
+                                    if let Some(s) = this.send.as_mut() {
+                                        s.busy = false;
+                                        s.error = Some(e.to_string());
+                                        cx.notify();
+                                    }
+                                });
+                                return;
+                            }
+                        }
+                    }
+                };
+                let result = service
+                    .sol_broadcast(prepared)
+                    .await
+                    .unwrap_or_else(|_| Err(WalletError::other(t("后台任务已取消"))));
+                let _ = this.update(cx, |this, cx| {
+                    if this.send_seq != seq {
+                        return;
+                    }
+                    let Some(s) = this.send.as_mut() else { return };
+                    s.busy = false;
+                    match result {
+                        Ok(res) => {
+                            s.error = None;
+                            s.outcome = Some(SendOutcome {
+                                txid: res.signature.clone(),
+                                explorer_url: res.explorer_url.clone(),
+                                lines: vec![
+                                    (
+                                        "手续费上限".into(),
+                                        format!(
+                                            "{} SOL",
+                                            fmt_units(&res.max_fee_lamports, 9)
+                                        ),
+                                    ),
+                                    (
+                                        "优先费价格".into(),
+                                        format!("{} micro-lamports/CU", res.priority_price),
+                                    ),
+                                ],
+                                fee_note: false,
+                            });
+                            this.refresh_history(cx);
+                            this.refresh_sol(cx);
+                        }
+                        Err(e) => s.error = Some(e.to_string()),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
         }
     }
 
@@ -647,6 +921,15 @@ impl WalletApp {
                 ..
             } => {
                 let dto = self.evm_assets.as_ref().filter(|a| a.chain == *chain)?;
+                let a = dto.assets.iter().find(|a| &a.asset == asset)?;
+                Some(tf("可用：{} {}", &[a.balance.as_str(), symbol.as_str()]))
+            }
+            SendMode::Sol {
+                network,
+                asset,
+                symbol,
+            } => {
+                let dto = self.sol_assets.as_ref().filter(|a| a.network == *network)?;
                 let a = dto.assets.iter().find(|a| &a.asset == asset)?;
                 Some(tf("可用：{} {}", &[a.balance.as_str(), symbol.as_str()]))
             }
@@ -686,6 +969,16 @@ impl WalletApp {
                     .child(evm_badge(*chain))
                     .into_any_element(),
             ),
+            SendMode::Sol { network, symbol, .. } => (
+                tf("发送 {}", &[symbol.as_str()]),
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(sol_badge(*network))
+                    .into_any_element(),
+            ),
         };
 
         let mut c = card()
@@ -708,7 +1001,17 @@ impl WalletApp {
         }
 
         let is_btc = matches!(send.mode, SendMode::Btc { .. });
-        let max_id: &'static str = if is_btc { "btc-max" } else { "evm-max" };
+        let sol_network = match &send.mode {
+            SendMode::Sol { network, .. } => Some(*network),
+            _ => None,
+        };
+        let max_id: &'static str = if is_btc {
+            "btc-max"
+        } else if sol_network.is_some() {
+            "sol-max"
+        } else {
+            "evm-max"
+        };
 
         c = c.child(field_label(t("金额"))).child(
             div()
@@ -727,6 +1030,8 @@ impl WalletApp {
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             if is_btc {
                                 this.btc_max_click(window, cx);
+                            } else if sol_network.is_some() {
+                                this.sol_max_click(window, cx);
                             } else {
                                 this.evm_max_click(window, cx);
                             }
@@ -784,6 +1089,63 @@ impl WalletApp {
             }
             if let Some(err) = &self.btc_fees_err {
                 c = c.child(faint(tf("推荐费率获取失败：{}", &[err.as_str()])));
+            }
+        } else if sol_network.is_some() {
+            let fees = self.sol_fees.as_ref().filter(|f| match &send.mode {
+                SendMode::Sol { network, .. } => f.network == *network,
+                _ => false,
+            });
+            let choice = self.sol_fee_choice;
+            let labels = [t("慢"), t("标准"), t("快")];
+            let tier_dtos: [Option<&SolFeeTierDto>; 3] = match fees {
+                Some(f) => [f.tiers.first(), f.tiers.get(1), f.tiers.get(2)],
+                None => [None, None, None],
+            };
+            let fee_row = div().flex().flex_row().flex_wrap().gap_2().children(
+                labels.iter().enumerate().map(|(i, label)| {
+                    let text = match tier_dtos[i] {
+                        Some(tier) => format!(
+                            "{} {} µLamports/CU",
+                            label,
+                            tier.price_micro_lamports_per_cu
+                        ),
+                        None => format!("{label} --"),
+                    };
+                    chip(
+                        SharedString::from(format!("sol-fee-choice-{i}")),
+                        text,
+                        choice == i,
+                        theme::ACCENT,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| this.set_sol_fee_choice(i, cx),
+                    ))
+                }),
+            );
+            c = c
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(field_label(t("优先费价格 (µLamports / CU)")))
+                        .when(fees.is_none(), |d| {
+                            d.child(
+                                small_button("sol-fees-retry", t("获取手续费"), !busy).on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.refresh_sol_fees(cx)
+                                    }),
+                                ),
+                            )
+                        }),
+                )
+                .child(fee_row)
+                .child(faint(t(
+                    "三档优先费来自当前 RPC 的最近区块；SPL 转账如需为收款方创建代币账户，会额外消耗约 0.00204 SOL 租金。",
+                )));
+            if let Some(err) = &self.sol_fees_err {
+                c = c.child(faint(tf("手续费获取失败：{}", &[err.as_str()])));
             }
         } else {
             let fees = self.evm_fees.as_ref().filter(|f| match &send.mode {
@@ -963,6 +1325,49 @@ impl WalletApp {
                         ))
                         .child(kv_row(t("RPC 节点"), d.rpc_url.clone(), true))
                 });
+        } else if let Some(d) = &send.sol_draft {
+            let mut box_el = surface_box().child(kv_row(t("发送资产"), d.symbol.clone(), false));
+            if let SolAssetKind::Spl { mint } = &d.asset {
+                box_el = box_el.child(kv_row(t("代币铸造地址"), mint.clone(), true));
+            }
+            box_el = box_el
+                .child(kv_row(t("收款地址"), d.to.clone(), true))
+                .child(kv_row(
+                    t("金额"),
+                    format!("{} {}", d.amount, d.symbol),
+                    false,
+                ))
+                .child(kv_row(t("网络"), t(d.network.label()).to_string(), false))
+                .child(kv_row(
+                    t("优先费价格"),
+                    format!("{} µLamports/CU", d.priority_price),
+                    false,
+                ))
+                .child(kv_row(
+                    t("手续费上限"),
+                    format!("{} SOL", fmt_units(&d.max_fee_lamports, 9)),
+                    false,
+                ));
+            if d.needs_ata {
+                box_el = box_el.child(kv_row(
+                    t("接收方代币账户"),
+                    t("需创建（约 0.00204 SOL 租金）").to_string(),
+                    false,
+                ));
+            }
+            c = c
+                .child(page_header(
+                    t("确认交易"),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .child(sol_badge(d.network))
+                        .when(matches!(d.asset, SolAssetKind::Spl { .. }), |x| {
+                            x.child(badge("SPL", theme::SOL_SOFT, theme::SOL_TEXT))
+                        }),
+                ))
+                .child(box_el.child(kv_row(t("RPC 节点"), d.rpc_url.clone(), true)));
         }
 
         c = c
@@ -983,7 +1388,10 @@ impl WalletApp {
                             if busy {
                                 busy_label
                             } else if send.error.is_some() {
-                                if send.btc_prepared.is_some() || send.evm_prepared.is_some() {
+                                if send.btc_prepared.is_some()
+                                    || send.evm_prepared.is_some()
+                                    || send.sol_prepared.is_some()
+                                {
                                     t("重新广播")
                                 } else {
                                     t("重试")
@@ -1081,7 +1489,10 @@ impl WalletApp {
         };
         let content: AnyElement = if let Some(outcome) = &send.outcome {
             self.render_send_result(outcome, cx)
-        } else if send.btc_draft.is_some() || send.evm_draft.is_some() {
+        } else if send.btc_draft.is_some()
+            || send.evm_draft.is_some()
+            || send.sol_draft.is_some()
+        {
             self.render_send_confirm(cx)
         } else {
             self.render_send_form(cx)

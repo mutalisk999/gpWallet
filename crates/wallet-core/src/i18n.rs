@@ -373,8 +373,8 @@ fn en(key: &str) -> Option<&'static str> {
             "A pending transaction with the same nonce exists; replacement is not possible now"
         }
         "完成" => "Done",
-        "完成第一笔 BTC 或 EVM 转账后，交易会显示在这里。" => {
-            "Your first BTC or EVM transfer will appear here."
+        "完成第一笔 BTC、EVM 或 Solana 转账后，交易会显示在这里。" => {
+            "Your first BTC, EVM or Solana transfer will appear here."
         }
         "实际" => "Actual",
         "实际以链上 Gas 用量为准" => "Actual usage depends on on-chain gas",
@@ -505,8 +505,8 @@ fn en(key: &str) -> Option<&'static str> {
         "未知代币，请先刷新代币列表" => "Unknown token; refresh the token list first",
         "未确认 UTXO" => "Unconfirmed UTXO",
         "本地加密存储 · 密钥不上传" => "Encrypted locally · keys never uploaded",
-        "本地加密的多链桌面钱包，支持 Bitcoin 与 EVM 网络的收款与付款。" => {
-            "A locally encrypted multi-chain desktop wallet for receiving and sending on Bitcoin and EVM networks."
+        "本地加密的多链桌面钱包，支持 Bitcoin、EVM 与 Solana 网络的收款与付款。" => {
+            "A locally encrypted multi-chain desktop wallet for receiving and sending on Bitcoin, EVM and Solana networks."
         }
         "本地发送记录" => "Local send history",
         "本地记录" => "Local records",
@@ -662,6 +662,104 @@ fn en(key: &str) -> Option<&'static str> {
         "验证并使用" => "Verify & Use",
         "语言" => "Language",
         "界面语言" => "Interface language",
+        // ---- Solana ----
+        "SOL 余额不足以支付手续费上限（需要约 {} SOL，可用 {} SOL）" => {
+            "Insufficient SOL to cover the max fee (about {} SOL needed, {} SOL available)"
+        }
+        "SPL 代币铸造地址（base58）" => "SPL token mint address (base58)",
+        "Solana RPC 节点" => "Solana RPC node",
+        "Solana RPC 节点 genesis hash 不匹配（期望 {}，实际 {}）" => {
+            "Solana RPC node genesis hash mismatch (expected {}, got {})"
+        }
+        "Solana RPC 节点已通过 genesis hash 校验；可在「设置」中重新测速或填写自定义 RPC。" => {
+            "The Solana RPC node passed the genesis-hash check; re-probe it or set a custom RPC in Settings."
+        }
+        "Solana RPC 返回无法解析：{}" => "Unreadable Solana RPC response: {}",
+        "Solana RPC 返回的 genesis hash 无效" => "The Solana RPC returned an invalid genesis hash",
+        "Solana RPC 错误：{}" => "Solana RPC error: {}",
+        "Solana 余额响应无效" => "Invalid Solana balance response",
+        "Solana 地址无效" => "Invalid Solana address",
+        "Solana 地址（m/44'/501'/0'/0'）" => "Solana address (m/44'/501'/0'/0')",
+        "Solana 收款地址" => "Solana receiving address",
+        "Solana 自定义 RPC 地址（https://...）" => "Custom Solana RPC URL (https://...)",
+        "Solana 节点来源" => "Solana node source",
+        "Solana 主网" => "Solana Mainnet",
+        "Solana Devnet 测试网" => "Solana Devnet Testnet",
+        "交易在链上执行失败（Solana 交易错误），手续费已消耗" => {
+            "Transaction failed on-chain (Solana transaction error); the fee was consumed"
+        }
+        "交易未在 Solana 网络中找到（区块哈希可能已过期，请重新发送）" => {
+            "Transaction not found on Solana (its blockhash may have expired; please resend)"
+        }
+        "交易模拟失败：{}" => "Transaction simulation failed: {}",
+        "交易程序地址缺失" => "Missing transaction program address",
+        "交易账户地址缺失" => "Missing transaction account address",
+        "交易账户排序失败" => "Failed to order transaction accounts",
+        "代币 decimals 超出支持范围（0–18）" => "Token decimals out of the supported range (0–18)",
+        "代币余额响应无效" => "Invalid token balance response",
+        "代币铸造地址" => "Token mint address",
+        "代币铸造地址不存在" => "Token mint address does not exist",
+        "代币铸造地址应为 32 字节 base58 地址" => {
+            "Token mint address must be a 32-byte base58 address"
+        }
+        "代币铸造地址无效" => "Invalid token mint address",
+        "优先费价格" => "Priority fee price",
+        "优先费价格 (µLamports / CU)" => "Priority fee price (µLamports / CU)",
+        "区块哈希已过期，请重试" => "Blockhash has expired; please retry",
+        "区块哈希格式无效" => "Invalid blockhash format",
+        "可选：代币符号（铸造账户无元数据时手动填写）" => {
+            "Optional: token symbol (fill in manually when the mint has no metadata)"
+        }
+        "同一助记词在 Solana 主网与 Devnet 上共用此地址（m/44'/501'/0'/0'，与 Phantom / Solflare 默认路径一致）。" => {
+            "The same mnemonic yields this address on Solana mainnet and Devnet (m/44'/501'/0'/0', the Phantom/Solflare default path)."
+        }
+        "已移除自定义 SPL 代币" => "Removed custom SPL token",
+        "广播返回了意外的响应：签名缺失" => "Unexpected broadcast response: missing signature",
+        "当前网络暂无自定义 SPL 代币。" => "No custom SPL tokens on this network yet.",
+        "将读取铸造账户的 decimals 与 Metaplex 元数据中的符号；若元数据缺失，请手动填写符号后重试。" => {
+            "Reads decimals from the mint account and the symbol from Metaplex metadata; if the metadata is missing, enter the symbol manually and retry."
+        }
+        "接收方代币账户" => "Recipient token account",
+        "无法获取最近的区块哈希" => "Failed to fetch the latest blockhash",
+        "无法读取代币符号，请手动填写代币符号后重试" => {
+            "Failed to read the token symbol; enter it manually and retry"
+        }
+        "暂无候选节点，点击「重新测速」" => "No candidate nodes yet; click \"Re-probe\"",
+        "未知错误" => "Unknown error",
+        "正在连接 Solana RPC 并读取余额…" => "Connecting to the Solana RPC and reading balances…",
+        "没有通过 genesis hash 校验的节点。" => "No node passed the genesis-hash check.",
+        "派生地址无效" => "Invalid derived address",
+        "派生地址种子过长" => "Derivation seed is too long",
+        "添加自定义 SPL 代币" => "Add Custom SPL Token",
+        "点击「刷新余额」加载 Solana 资产。" => {
+            "Click \"Refresh Balance\" to load Solana assets."
+        }
+        "自定义 SPL 代币" => "Custom SPL tokens",
+        "节点候选为 Solana 公共 RPC，已通过 genesis hash 校验，并按延迟排序。当前网络：{}。" => {
+            "Candidates are public Solana RPCs verified through the genesis hash and sorted by latency. Current network: {}."
+        }
+        "该地址不是 SPL Token 或 Token-2022 铸造账户" => {
+            "That address is not an SPL Token or Token-2022 mint account"
+        }
+        "请输入代币铸造地址" => "Enter a token mint address",
+        "读取铸造账户中…" => "Reading mint account…",
+        "重新测速" => "Re-probe",
+        "铸造 {}" => "Mint {}",
+        "铸造账户数据过短" => "Mint account data is too short",
+        "需创建（约 0.00204 SOL 租金）" => "Will be created (about 0.00204 SOL rent)",
+        "三档优先费来自当前 RPC 的最近区块；SPL 转账如需为收款方创建代币账户，会额外消耗约 0.00204 SOL 租金。" => {
+            "Tiers come from recent blocks on the current RPC; SPL transfers that must create the recipient's token account cost about 0.00204 SOL in rent."
+        }
+        "管理 {} 中手动导入的 SPL 代币（按铸造地址）。USDT/USDC 等内置代币无需添加，可在 Solana 面板的「添加代币」中导入新的铸造地址。" => {
+            "Manage SPL tokens imported manually for {} (by mint address). Built-in tokens such as USDT/USDC need no import; add new mints from the Solana panel's \"Add Token\"."
+        }
+        "必须是 https:// 地址（本地测试允许 http://localhost），且节点必须返回与所选网络一致的 genesis hash。" => {
+            "Must be an https:// URL (http://localhost is allowed for local testing), and the node must return the genesis hash of the selected network."
+        }
+        "前往 Solana 面板" => "Go to Solana panel",
+        "Solana 公共 RPC（主网 / Devnet），通过 getGenesisHash 校验网络与延迟。" => {
+            "Public Solana RPCs (mainnet / Devnet), checked via getGenesisHash for network and latency."
+        }
         _ => return None,
     };
     Some(value)

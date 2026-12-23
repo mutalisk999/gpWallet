@@ -500,12 +500,13 @@ impl WalletApp {
                                             .flex_row()
                                             .gap_2()
                                             .child(badge("BTC", theme::BTC_SOFT, theme::BTC))
-                                            .child(badge("EVM", theme::EVM_SOFT, theme::EVM_TEXT)),
+                                            .child(badge("EVM", theme::EVM_SOFT, theme::EVM_TEXT))
+                                            .child(badge("SOL", theme::SOL_SOFT, theme::SOL_TEXT)),
                                     ),
                             ),
                     )
                     .child(muted(t(
-                        "本地加密的多链桌面钱包，支持 Bitcoin 与 EVM 网络的收款与付款。",
+                        "本地加密的多链桌面钱包，支持 Bitcoin、EVM 与 Solana 网络的收款与付款。",
                     )))
                     .child(
                         div()
@@ -809,7 +810,9 @@ impl WalletApp {
                         .child(faint(t("Bitcoin 主网 · P2WPKH（bc1q…）")))
                         .child(mono(p.btc_p2wpkh_mainnet.clone()))
                         .child(faint(t("Bitcoin 主网 · P2TR（bc1p…）")))
-                        .child(mono(p.btc_p2tr_mainnet.clone())),
+                        .child(mono(p.btc_p2tr_mainnet.clone()))
+                        .child(faint(t("Solana 地址（m/44'/501'/0'/0'）")))
+                        .child(mono(p.sol_address.clone())),
                 )
                 .child(info_box(t(
                     "请确认以上地址与您原钱包中显示的一致（若使用了 passphrase，地址也会不同）。",

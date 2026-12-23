@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::btc::BtcNetwork;
 use crate::error::Result;
 use crate::evm::EvmChain;
+use crate::solana::SolNetwork;
 use crate::storage;
 
 const HISTORY_VERSION: u32 = 1;
@@ -14,6 +15,9 @@ const HISTORY_VERSION: u32 = 1;
 pub const CONFIRMATION_TARGET: u32 = 6;
 /// Age after which a BTC transaction not found by mempool.space is marked failed.
 pub const BTC_NOT_FOUND_TIMEOUT_SECS: u64 = 600;
+/// Age after which a Solana transaction unknown to the cluster is marked failed
+/// (its blockhash has certainly expired by then).
+pub const SOL_NOT_FOUND_TIMEOUT_SECS: u64 = 180;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TxStatus {
@@ -26,6 +30,7 @@ pub enum TxStatus {
 pub enum ChainKind {
     Btc,
     Evm,
+    Solana,
 }
 
 pub fn btc_net_key(n: BtcNetwork) -> &'static str {
@@ -52,12 +57,24 @@ pub fn evm_chain_from_key(key: &str) -> Option<EvmChain> {
     EvmChain::ALL.into_iter().find(|c| evm_net_key(*c) == key)
 }
 
+pub fn sol_net_key(n: SolNetwork) -> &'static str {
+    match n {
+        SolNetwork::Mainnet => "sol-mainnet",
+        SolNetwork::Devnet => "sol-devnet",
+    }
+}
+
+pub fn sol_network_from_key(key: &str) -> Option<SolNetwork> {
+    SolNetwork::ALL.into_iter().find(|n| sol_net_key(*n) == key)
+}
+
 /// One locally initiated outgoing transaction. Contains no secret material.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SendRecord {
     pub id: String,
     pub chain_kind: ChainKind,
-    /// One of `btc-mainnet`, `btc-testnet4`, `eth-mainnet`, `eth-sepolia`, `bsc-mainnet`, `bsc-testnet`.
+    /// One of `btc-mainnet`, `btc-testnet4`, `eth-mainnet`, `eth-sepolia`,
+    /// `bsc-mainnet`, `bsc-testnet`, `sol-mainnet`, `sol-devnet`.
     pub network: String,
     pub asset: String,
     pub decimals: u8,
@@ -89,10 +106,13 @@ impl SendRecord {
     }
 
     pub fn explorer_url(&self) -> Option<String> {
-        if self.chain_kind == ChainKind::Btc {
-            btc_network_from_key(&self.network).map(|n| n.explorer_tx_url(&self.txid))
-        } else {
-            evm_chain_from_key(&self.network).map(|c| c.explorer_tx_url(&self.txid))
+        match self.chain_kind {
+            ChainKind::Btc => btc_network_from_key(&self.network)
+                .map(|n| n.explorer_tx_url(&self.txid)),
+            ChainKind::Evm => evm_chain_from_key(&self.network)
+                .map(|c| c.explorer_tx_url(&self.txid)),
+            ChainKind::Solana => sol_network_from_key(&self.network)
+                .map(|n| n.explorer_tx_url(&self.txid)),
         }
     }
 }
@@ -283,6 +303,10 @@ mod tests {
             .contains("sepolia.etherscan.io/tx/"));
         r.network = "unknown".into();
         assert!(r.explorer_url().is_none());
+        r.chain_kind = ChainKind::Solana;
+        r.network = sol_net_key(SolNetwork::Devnet).into();
+        assert!(r.explorer_url().unwrap().contains("cluster=devnet"));
+        assert_eq!(sol_network_from_key("sol-mainnet"), Some(SolNetwork::Mainnet));
         assert_eq!(
             btc_network_from_key("btc-mainnet"),
             Some(BtcNetwork::Mainnet)

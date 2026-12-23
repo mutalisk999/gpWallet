@@ -32,6 +32,10 @@ pub const EVM: u32 = 0x8b7cf6;
 pub const EVM_SOFT: u32 = 0x251f45;
 pub const EVM_TEXT: u32 = 0xc5bcff;
 
+pub const SOL: u32 = 0x14f195;
+pub const SOL_SOFT: u32 = 0x0f322b;
+pub const SOL_TEXT: u32 = 0x9ff5d8;
+
 pub const GREEN: u32 = 0x2ea043;
 pub const GREEN_SOFT: u32 = 0x13301f;
 pub const GREEN_BORDER: u32 = 0x1f5a33;
